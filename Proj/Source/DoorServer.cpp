@@ -4,6 +4,8 @@
 #include "esp_heap_caps.h"
 #include "DoorAudio.h"
 #include "DoorVideo.h"
+#include "DoorRadar.h"
+#include "DoorDialog.h"
 
 DoorServer doorServer;
 
@@ -114,7 +116,7 @@ static void handleStatus() {
     size_t fsUsed = LittleFS.usedBytes();
 
     String json;
-    json.reserve(640);
+    json.reserve(1024);
     json += "{\"uptime_s\":";      json += millis() / 1000;
     json += ",\"heap_free\":";     json += ESP.getFreeHeap();
     json += ",\"heap_min\":";      json += ESP.getMinFreeHeap();
@@ -144,7 +146,9 @@ static void handleStatus() {
     json += "},\"spk\":{\"ready\":"; json += DoorAudio::speakerReady ? "true" : "false";
     json += ",\"volume\":";         json += DoorAudio::speakerVolume;
     json += ",\"player\":";         json += DoorAudio::playerJson();
-    json += "},\"fs\":{\"total\":";  json += fsTotal;
+    json += "},\"radar\":{\"presence\":"; json += doorRadar.getLastState() ? "true" : "false";
+    json += "},\"dialog\":";      json += DoorDialog::statusJson();
+    json += ",\"fs\":{\"total\":";  json += fsTotal;
     json += ",\"used\":";           json += fsUsed;
     json += "}}";
 
@@ -267,6 +271,23 @@ void DoorServer::registerRoutes() {
 
     server.on("/spk/ctl", HTTP_GET, []() {
         DoorAudio::handlePlayerCtl(server);
+    });
+
+    // Голосовой диалог: ESP32 ведет разговор сама, серверы STT/LLM/TTS - сервисы (см. DoorDialog.h)
+    server.on("/dialog/config", HTTP_GET, []() {
+        DoorDialog::handleConfig(server);
+    });
+    server.on("/dialog/config", HTTP_POST, []() { // форма - для длинного системного промпта
+        DoorDialog::handleConfig(server);
+    });
+    server.on("/dialog/start", HTTP_GET, []() {
+        DoorDialog::handleStart(server);
+    });
+    server.on("/dialog/stop", HTTP_GET, []() {
+        DoorDialog::handleStop(server);
+    });
+    server.on("/dialog/status", HTTP_GET, []() {
+        DoorDialog::handleStatus(server);
     });
 
     server.on("/spk/volume", HTTP_GET, []() {

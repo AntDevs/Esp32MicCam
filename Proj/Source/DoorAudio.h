@@ -60,6 +60,16 @@ public:
     static void handlePlayerCtl(WebServer& server); // пауза/продолжить/стоп/сначала
     static String playerJson();                     // состояние проигрывателя динамика
 
+    // Голосовой диалог (DoorDialog): микрофон и динамик напрямую, без HTTP
+    static bool micOpen();                               // false - микрофон занят (/mic/start)
+    static size_t micRead(uint8_t *buf, size_t cap);     // обработанный PCM 16 бит, 0 - нет данных
+    static void micClose();
+    static void spkStreamBegin(const String &name);      // ждет WAV с 44-байтным заголовком
+    static void spkStreamWrite(const uint8_t *data, size_t len);
+    static uint32_t spkStreamEnd();                      // байт PCM принято
+    static void spkStop();
+    static bool spkBusy();                               // играет или принимает трансляцию
+
     static volatile bool isRecording;
     static volatile bool isSaving; // запись закончена, mic.wav пишется во флеш
     static bool micReady;

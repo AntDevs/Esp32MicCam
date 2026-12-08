@@ -14,6 +14,8 @@ int DoorAudio::speakerVolume = SPK_DEFAULT_VOLUME;
 
 WiFiClient micClient;
 TaskHandle_t micTaskHandle = NULL;
+// /mic/start?save=0 - не копировать запись в mic.wav: голосовой диалог не тратит флеш и время на запись
+static bool micSaveFile = true;
 
 // Новый драйвер I2S (legacy driver/i2s.h в core 3.x не отдавал данные PDM микрофона)
 static i2s_chan_handle_t micChan = NULL;
@@ -31,10 +33,12 @@ static int16_t spkBuf[512];
 static uint8_t spkCarry = 0;
 static bool spkHasCarry = false;
 
+// Тактирование I2S динамика включается один раз и больше не выключается.
+// NS4168 после каждого старта BCLK/LRCK ~0,6 с шумит (проверено и на нулях, и при громкости 0),
+// поэтому выключать канал между фразами нельзя. Без данных auto_clear шлет нули - тишина.
 static void speakerStart() {
     if (!DoorAudio::speakerReady || speakerRunning) return;
     spkHasCarry = false;
-    // auto_clear: DMA буферы обнуляются после отправки, старый хвост не прозвучит
     i2s_channel_enable(spkChan);
     speakerRunning = true;
 }
@@ -76,12 +80,12 @@ static esp_err_t speakerWrite(const void *data, size_t len, size_t *written) {
     return err;
 }
 
-// Дожидаемся, пока DMA доиграет хвост, и останавливаем тактирование I2S
+// Конец, пауза или стоп: при естественном конце ждем, пока DMA доиграет хвост.
+// Канал не выключаем (см. speakerStart): дальше DMA сам уходит в нули
 static void speakerStop(bool drain) {
     if (!speakerRunning) return;
     if (drain) delay(SPK_DRAIN_MS);
-    i2s_channel_disable(spkChan);
-    speakerRunning = false;
+    spkHasCarry = false;
 }
 
 // =========================================================================
@@ -328,45 +332,29 @@ static bool saveMicFile(const uint8_t *data, size_t len) {
     return ok;
 }
 
-void audioStreamTask(void *pvParameters) {
-    Serial.println("[ENTER] audioStreamTask | params: pvParameters");
-    const size_t bufferSize = 1024;
-    uint8_t readBuffer[bufferSize];
-    size_t bytesRead = 0;
-    unsigned long startTime = millis();
-    unsigned long maxDurationMs = (unsigned long)(uintptr_t)pvParameters;
-    // Диагностика: отличить "нет данных от I2S" от "данные есть, но нули"
-    uint32_t totalBytes = 0, emptyReads = 0;
-    int32_t peak = 0;
-    // Первые ~100 мс после включения PDM фильтр выдает щелчок, их не отдаем
-    uint32_t skipBytes = AUDIO_SAMPLE_RATE * 2 / 10;
+// Обработка PCM микрофона: ФВЧ, программное усиление с мягким ограничителем, отбрасывание щелчка.
+// Общая для /mic/start и голосового диалога
+struct MicDsp {
     // ФВЧ ~20 Гц: у PDM фильтра постоянное смещение (~-1400) и медленный дрейф,
     // которые без фильтра дают RMS в сотни при тишине
-    const float hpA = 0.992f;
-    float hpX = 0, hpY = 0;
-    bool hpInit = false;
+    static constexpr float hpA = 0.992f;
     // Усиление с мягким ограничителем: выше knee сигнал плавно сжимается к 32767,
     // поэтому громкий звук рядом с микрофоном не дает жесткого клиппинга
-    const float gain = DoorAudio::micGain;
-    const float knee = 24000.0f, room = 32767.0f - knee;
+    static constexpr float knee = 24000.0f, room = 32767.0f - knee;
+    float hpX = 0, hpY = 0;
+    bool hpInit = false;
+    // Первые ~100 мс после включения PDM фильтр выдает щелчок, их не отдаем
+    uint32_t skipBytes = AUDIO_SAMPLE_RATE * 2 / 10;
+    float gain;
     uint32_t limited = 0;
 
-    // Копия первых MIC_FILE_MAX_SEC секунд в PSRAM, на флеш пишем после записи,
-    // чтобы стирание секторов LittleFS не приводило к переполнению DMA микрофона
-    const size_t fileCap = MIC_FILE_MAX_SEC * AUDIO_SAMPLE_RATE * 2;
-    uint8_t *fileBuf = (uint8_t *)heap_caps_malloc(fileCap, MALLOC_CAP_SPIRAM);
-    size_t fileLen = 0;
-    if (!fileBuf) Serial.println("[WARN] audioStreamTask | no PSRAM buffer, " MIC_FILE_PATH " will not be saved");
+    explicit MicDsp(int g) : gain((float)g) {}
 
-    while (DoorAudio::isRecording && micClient.connected() && (millis() - startTime < maxDurationMs)) {
-        esp_err_t err = i2s_channel_read(micChan, readBuffer, bufferSize, &bytesRead, pdMS_TO_TICKS(200));
-        if (err != ESP_OK || bytesRead == 0) {
-            emptyReads++;
-            continue;
-        }
-        int16_t *pcm = (int16_t *)readBuffer;
-        if (!hpInit) { hpX = pcm[0]; hpInit = true; }
-        for (size_t i = 0; i < bytesRead / 2; i++) {
+    // Обрабатывает буфер на месте, возвращает сколько байт осталось (щелчок в начале отрезается)
+    size_t process(uint8_t *buf, size_t n) {
+        int16_t *pcm = (int16_t *)buf;
+        if (!hpInit && n >= 2) { hpX = pcm[0]; hpInit = true; }
+        for (size_t i = 0; i < n / 2; i++) {
             float x = pcm[i];
             hpY = hpA * (hpY + x - hpX);
             hpX = x;
@@ -380,12 +368,43 @@ void audioStreamTask(void *pvParameters) {
             pcm[i] = (int16_t)lrintf(y);
         }
         if (skipBytes) {
-            size_t n = min((size_t)skipBytes, bytesRead);
-            skipBytes -= n;
-            if (n == bytesRead) continue;
-            memmove(readBuffer, readBuffer + n, bytesRead - n);
-            bytesRead -= n;
+            size_t k = min((size_t)skipBytes, n);
+            skipBytes -= k;
+            if (k == n) return 0;
+            memmove(buf, buf + k, n - k);
+            n -= k;
         }
+        return n;
+    }
+};
+
+void audioStreamTask(void *pvParameters) {
+    Serial.println("[ENTER] audioStreamTask | params: pvParameters");
+    const size_t bufferSize = 1024;
+    uint8_t readBuffer[bufferSize];
+    size_t bytesRead = 0;
+    unsigned long startTime = millis();
+    unsigned long maxDurationMs = (unsigned long)(uintptr_t)pvParameters;
+    // Диагностика: отличить "нет данных от I2S" от "данные есть, но нули"
+    uint32_t totalBytes = 0, emptyReads = 0;
+    int32_t peak = 0;
+    MicDsp dsp(DoorAudio::micGain);
+
+    // Копия первых MIC_FILE_MAX_SEC секунд в PSRAM, на флеш пишем после записи,
+    // чтобы стирание секторов LittleFS не приводило к переполнению DMA микрофона
+    const size_t fileCap = MIC_FILE_MAX_SEC * AUDIO_SAMPLE_RATE * 2;
+    uint8_t *fileBuf = micSaveFile ? (uint8_t *)heap_caps_malloc(fileCap, MALLOC_CAP_SPIRAM) : NULL;
+    size_t fileLen = 0;
+    if (micSaveFile && !fileBuf) Serial.println("[WARN] audioStreamTask | no PSRAM buffer, " MIC_FILE_PATH " will not be saved");
+
+    while (DoorAudio::isRecording && micClient.connected() && (millis() - startTime < maxDurationMs)) {
+        esp_err_t err = i2s_channel_read(micChan, readBuffer, bufferSize, &bytesRead, pdMS_TO_TICKS(200));
+        if (err != ESP_OK || bytesRead == 0) {
+            emptyReads++;
+            continue;
+        }
+        bytesRead = dsp.process(readBuffer, bytesRead);
+        if (bytesRead == 0) continue;
         const int16_t *samples = (const int16_t *)readBuffer;
         for (size_t i = 0; i < bytesRead / 2; i++) {
             int32_t v = abs((int32_t)samples[i]); // int16 не вмещает |-32768|
@@ -424,7 +443,7 @@ void audioStreamTask(void *pvParameters) {
     DoorAudio::isSaving = false;
     micTaskHandle = NULL;
     Serial.printf("[EXIT] audioStreamTask | return: sent %u bytes, empty reads %u, gain x%d, peak %ld, limited %u, %s %u bytes: %s\n",
-                  totalBytes, emptyReads, (int)gain, (long)peak, limited, MIC_FILE_PATH, fileLen, saved ? "saved" : "NOT saved");
+                  totalBytes, emptyReads, (int)dsp.gain, (long)peak, dsp.limited, MIC_FILE_PATH, fileLen, saved ? "saved" : "NOT saved");
     vTaskDelete(NULL);
 }
 
@@ -514,10 +533,11 @@ void DoorAudio::initI2SSpeaker() {
     }
     Serial.printf("[INFO] initI2SSpeaker | volume: %d%%\n", speakerVolume);
 
-    // Канал выключен до начала воспроизведения
     plMux = xSemaphoreCreateMutex();
     xTaskCreatePinnedToCore(playerTask, "SpkPlayer", 4096, NULL, 4, &plTask, 1);
     speakerReady = true;
+    // Включаем такты сразу: стартовый шум усилителя пройдет при загрузке, а не в первой фразе
+    speakerStart();
     Serial.println("[EXIT] initI2SSpeaker | return: success");
 }
 
@@ -617,6 +637,9 @@ void DoorAudio::handleStartMic(WebServer& server) {
         }
     }
 
+    // Сохранение в mic.wav: /mic/start?save=0 отключает (по умолчанию включено, как раньше)
+    micSaveFile = !(server.hasArg("save") && server.arg("save") == "0");
+
     isRecording = true;
     micClient = server.client();
 
@@ -649,6 +672,102 @@ void DoorAudio::handleStopMic(WebServer& server) {
 }
 
 // =========================================================================
+// МИКРОФОН ДЛЯ ГОЛОСОВОГО ДИАЛОГА (DoorDialog читает PCM сам, без HTTP)
+// =========================================================================
+static MicDsp *dialogDsp = NULL;
+
+bool DoorAudio::micOpen() {
+    if (!micReady || isRecording || micTaskHandle != NULL) return false;
+    isRecording = true; // /mic/start ответит 409, пока диалог слушает
+    delete dialogDsp;
+    dialogDsp = new MicDsp(micGain);
+    i2s_channel_enable(micChan);
+    return true;
+}
+
+// Читает до cap байт обработанного PCM. 0 - данных пока нет или микрофон остановили (/mic/stop)
+size_t DoorAudio::micRead(uint8_t *buf, size_t cap) {
+    if (!isRecording || !dialogDsp) return 0;
+    size_t got = 0;
+    if (i2s_channel_read(micChan, buf, cap & ~1u, &got, pdMS_TO_TICKS(200)) != ESP_OK) return 0;
+    return dialogDsp->process(buf, got);
+}
+
+void DoorAudio::micClose() {
+    if (!dialogDsp) return;
+    i2s_channel_disable(micChan);
+    delete dialogDsp;
+    dialogDsp = NULL;
+    isRecording = false;
+}
+
+// =========================================================================
+// ТРАНСЛЯЦИЯ НА ДИНАМИК ИЗ КОДА (диалог) и из HTTP upload (/api/stream_play)
+// =========================================================================
+void DoorAudio::spkStreamBegin(const String &name) {
+    if (!speakerReady || !plMux) return;
+    plLock();
+    plReplaceLocked(SRC_STREAM, name);
+    plFreeStreamLocked();
+    strDone = false;
+    strHdrLeft = 44; // канонический заголовок WAV (панель и сервер TTS)
+    strOverflow = false;
+    plLen = 0;
+    plState = PL_PLAYING;
+    plUnlock();
+    plWake();
+}
+
+void DoorAudio::spkStreamWrite(const uint8_t *data, size_t len) {
+    if (!speakerReady || !plMux) return;
+    plLock();
+    size_t skip = min((size_t)strHdrLeft, len);
+    strHdrLeft -= skip; data += skip; len -= skip;
+    if (plSrc == SRC_STREAM && len) {
+        if (plLen + len > strCap && strCap < STREAM_MAX_BYTES) {
+            uint32_t cap = max(strCap ? strCap * 2 : 256UL * 1024, (uint32_t)(plLen + len));
+            cap = min(cap, STREAM_MAX_BYTES);
+            uint8_t *nb = (uint8_t *)heap_caps_realloc(strBuf, cap, MALLOC_CAP_SPIRAM);
+            if (nb) { strBuf = nb; strCap = cap; }
+        }
+        size_t fit = min((uint32_t)len, strCap - plLen);
+        if (fit) { memcpy(strBuf + plLen, data, fit); plLen += fit; }
+        if (fit < len && !strOverflow) {
+            strOverflow = true;
+            Serial.printf("[WARN] spkStreamWrite | буфер %u КБ заполнен, хвост отброшен\n", strCap / 1024);
+        }
+    }
+    plUnlock();
+}
+
+uint32_t DoorAudio::spkStreamEnd() {
+    if (!speakerReady || !plMux) return 0;
+    plLock();
+    if (plSrc == SRC_STREAM) strDone = true;
+    uint32_t got = plLen;
+    plUnlock();
+    plWake();
+    return got;
+}
+
+void DoorAudio::spkStop() {
+    if (!speakerReady || !plMux) return;
+    plLock();
+    plStopLocked();
+    plUnlock();
+    plWake();
+}
+
+// Играет или еще принимает трансляцию
+bool DoorAudio::spkBusy() {
+    if (!speakerReady || !plMux) return false;
+    plLock();
+    bool busy = plState == PL_PLAYING || (plSrc == SRC_STREAM && !strDone && plState != PL_IDLE);
+    plUnlock();
+    return busy;
+}
+
+// =========================================================================
 // 1. ЛОГИКА ПРОИГРЫВАНИЯ АУДИОПОТОКА (НА ЛЕТУ НА I2S)
 // =========================================================================
 void DoorAudio::handlePlayStreamReq(WebServer& server) {
@@ -670,45 +789,13 @@ void DoorAudio::handlePlayStreamUpload(WebServer& server) {
 
     if (upload.status == UPLOAD_FILE_START) {
         Serial.printf("[ENTER] handlePlayStreamUpload | UPLOAD_FILE_START, filename=%s\n", upload.filename.c_str());
-        plLock();
-        plReplaceLocked(SRC_STREAM, upload.filename);
-        plFreeStreamLocked();
-        strDone = false;
-        strHdrLeft = 44; // канонный заголовок WAV, который делает панель
-        strOverflow = false;
-        plLen = 0;
-        plState = PL_PLAYING;
-        plUnlock();
-        plWake();
+        spkStreamBegin(upload.filename);
     }
     else if (upload.status == UPLOAD_FILE_WRITE) {
-        uint8_t* data = upload.buf;
-        size_t len = upload.currentSize;
-        plLock();
-        size_t skip = min((size_t)strHdrLeft, len);
-        strHdrLeft -= skip; data += skip; len -= skip;
-        if (plSrc == SRC_STREAM && len) {
-            if (plLen + len > strCap && strCap < STREAM_MAX_BYTES) {
-                uint32_t cap = max(strCap ? strCap * 2 : 256UL * 1024, (uint32_t)(plLen + len));
-                cap = min(cap, STREAM_MAX_BYTES);
-                uint8_t *nb = (uint8_t *)heap_caps_realloc(strBuf, cap, MALLOC_CAP_SPIRAM);
-                if (nb) { strBuf = nb; strCap = cap; }
-            }
-            size_t fit = min((uint32_t)len, strCap - plLen);
-            if (fit) { memcpy(strBuf + plLen, data, fit); plLen += fit; }
-            if (fit < len && !strOverflow) {
-                strOverflow = true;
-                Serial.printf("[WARN] handlePlayStreamUpload | буфер %u КБ заполнен, хвост отброшен\n", strCap / 1024);
-            }
-        }
-        plUnlock();
+        spkStreamWrite(upload.buf, upload.currentSize);
     }
     else if (upload.status == UPLOAD_FILE_END || upload.status == UPLOAD_FILE_ABORTED) {
-        plLock();
-        if (plSrc == SRC_STREAM) strDone = true;
-        uint32_t got = plLen;
-        plUnlock();
-        plWake();
+        uint32_t got = spkStreamEnd();
         Serial.printf("[EXIT] handlePlayStreamUpload | %s, %u байт в PSRAM\n",
                       upload.status == UPLOAD_FILE_END ? "UPLOAD_FILE_END" : "UPLOAD_FILE_ABORTED", got);
     }

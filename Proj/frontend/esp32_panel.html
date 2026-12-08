@@ -64,6 +64,20 @@
     .l-ok { color: #6ee7b7; } .l-err { color: #fda4af; } .l-warn { color: #fcd34d; } .l-info { color: var(--muted); }
     .tests li { margin: 2px 0; } .tests .pass { color: #6ee7b7; } .tests .fail { color: #fda4af; } .tests .run { color: #fcd34d; }
     audio { width: 100%; margin-top: 8px; }
+    .chat { background: var(--inner); border: 1px solid var(--line); border-radius: 8px; padding: 8px;
+            height: 320px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+    .msg { max-width: 85%; border-radius: 8px; padding: 6px 10px; border: 1px solid var(--line); background: var(--card); }
+    .msg.guest { align-self: flex-end; border-color: #065f46; background: #052e2b; }
+    .msg.assistant { align-self: flex-start; border-color: #3730a3; }
+    .msg.note { align-self: center; max-width: 100%; background: transparent; border-style: dashed; color: var(--muted); font-size: 12px; }
+    .msg.error { align-self: center; border-color: var(--err); color: #fda4af; }
+    .msg .who { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; }
+    .msg .meta { font: 10px/1.4 ui-monospace, monospace; color: var(--muted); margin-top: 4px; }
+    .dlg-state { font-size: 16px; font-weight: 600; }
+    .dlg-form { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; margin-top: 8px; }
+    .dlg-form input[type=text], .dlg-form textarea { width: 100%; }
+    textarea { background: var(--inner); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+               padding: 6px 10px; font: inherit; resize: vertical; }
     .hidden { display: none !important; }
 </style>
 </head>
@@ -231,6 +245,56 @@
         <p class="muted">Прошивка играет сырой PCM 16 бит / 16 кГц / моно. Конвертация в браузере принимает любой формат (MP3, OGG, WAV 44.1 кГц стерео...).</p>
     </div>
 
+    <!-- Голосовой диалог -->
+    <div class="card">
+        <h2><span style="color:var(--accent)">●</span> Голосовой диалог</h2>
+        <p class="muted">ESP32 ведет разговор сама: радар → приветствие (TTS) → микрофон → STT → LLM → TTS → динамик.
+            Общение только голосом. Если гость молчит, диалог засыпает и потом начинается сначала.</p>
+        <div class="row">
+            <button class="b-ok" id="dlgStart" onclick="dialogCmd('start')">🎙 Начать разговор</button>
+            <button class="b-err" id="dlgStop" onclick="dialogCmd('stop')">⏹ Закончить</button>
+            <span class="grow"></span>
+            <span class="muted">Состояние:</span> <span id="dlgState" class="dlg-state">—</span>
+        </div>
+        <p id="dlgInfo" class="muted"></p>
+        <div id="dlgLog" class="chat"></div>
+        <details style="margin-top: 8px" id="dlgSettings">
+            <summary class="muted" style="cursor: pointer">Настройки диалога (хранятся в ESP32)</summary>
+            <div class="dlg-form">
+                <label class="muted" for="dlg_server">Сервер STT/TTS</label>
+                <input type="text" id="dlg_server" placeholder="http://192.168.0.195:8000">
+                <label class="muted" for="dlg_llm_url">LLM (Ollama /api/chat)</label>
+                <input type="text" id="dlg_llm_url" placeholder="пусто = прокси сервера {сервер}/device/llm">
+                <label class="muted" for="dlg_model">Модель</label>
+                <input type="text" id="dlg_model">
+                <label class="muted" for="dlg_greeting">Приветствие</label>
+                <input type="text" id="dlg_greeting">
+                <label class="muted" for="dlg_prompt">Системный промпт</label>
+                <textarea id="dlg_prompt" rows="6"></textarea>
+                <label class="muted" for="dlg_max_tokens">Лимит ответа, токенов</label>
+                <input type="text" id="dlg_max_tokens">
+                <label class="muted" for="dlg_temperature">Температура</label>
+                <input type="text" id="dlg_temperature">
+                <label class="muted" for="dlg_history_min">История, мин</label>
+                <input type="text" id="dlg_history_min">
+                <label class="muted" for="dlg_no_speech_s">Ждать ответа гостя, с</label>
+                <input type="text" id="dlg_no_speech_s">
+                <label class="muted" for="dlg_sleep_s">Сон после молчания, с</label>
+                <input type="text" id="dlg_sleep_s">
+                <label class="muted" for="dlg_max_turns">Ответов за разговор</label>
+                <input type="text" id="dlg_max_turns">
+                <label class="muted" for="dlg_phrase_s">Фраза гостя не длиннее, с</label>
+                <input type="text" id="dlg_phrase_s">
+                <label class="muted" for="dlg_radar">Радар</label>
+                <label class="muted"><input type="checkbox" id="dlg_radar"> начинать разговор, когда радар видит человека</label>
+            </div>
+            <div class="row" style="margin-top: 8px">
+                <button class="b-accent" onclick="dialogSaveConfig()">Сохранить на ESP32</button>
+                <button class="b-sm" onclick="dialogLoadConfig()">Перечитать</button>
+            </div>
+        </details>
+    </div>
+
     <!-- Файлы -->
     <div class="card">
         <h2><span style="color:var(--ok)">●</span> Файлы LittleFS</h2>
@@ -367,6 +431,11 @@ async function refreshStatus(manual = false) {
              st.mic.recording ? 'запись' : st.mic.saving ? 'сохранение' : 'микрофон');
     setBadge('bSpk', st.spk.ready ? 'on' : 'bad', 'динамик');
     if (st.spk.player && !plTimer) showPlayer(st.spk.player);
+    // Голосовой диалог: настройки из статуса ESP32, состояние разговора - через её прокси /dialog/status
+    if (st.dialog) {
+        if (!dlgConfigLoaded) dialogLoadConfig();
+        if (!dlgTimer) dialogPoll();
+    }
     if (typeof st.spk.volume === 'number' && !spkVolumeSynced) {
         spkVolumeSynced = true;
         $('spkVolume').value = st.spk.volume;
@@ -986,6 +1055,115 @@ async function runSelfTest() {
         log(`=== Итог: ${passed} пройдено, ${failed} с ошибками ===`, failed ? 'err' : 'ok');
         btn.disabled = false;
     }
+}
+
+// ---------------------------------------------------------------- голосовой диалог
+// Разговор ведет ESP32 (/dialog/*): панель только запускает, останавливает, показывает журнал и настройки.
+const DLG_STATES = {
+    idle: 'ожидание', greeting: '👋 приветствие', listening: '🎙 слушаю гостя', thinking: '💭 думает LLM',
+    speaking: '🔊 говорю', sleeping: '😴 сон'
+};
+const DLG_REASONS = {
+    no_speech: 'гость не ответил', max_turns: 'лимит ответов', stopped: 'остановлен', error: 'ошибка'
+};
+const DLG_FIELDS = ['server', 'llm_url', 'model', 'greeting', 'prompt', 'max_tokens', 'temperature',
+                    'history_min', 'no_speech_s', 'sleep_s', 'max_turns', 'phrase_s'];
+let dlgTimer = null;
+let dlgLogKey = '';
+let dlgConfigLoaded = false;
+
+async function dialogLoadConfig() {
+    const r = await request(api('/dialog/config'), { quiet: true });
+    if (!r.ok) return;
+    let d;
+    try { d = JSON.parse(r.text); } catch { return; }
+    for (const f of DLG_FIELDS) $('dlg_' + f).value = d[f] ?? '';
+    $('dlg_radar').checked = !!d.radar;
+    dlgConfigLoaded = true;
+    if (!d.server) $('dlgSettings').open = true;
+}
+
+async function dialogSaveConfig() {
+    const form = new URLSearchParams();
+    for (const f of DLG_FIELDS) form.append(f, $('dlg_' + f).value.trim());
+    form.append('radar', $('dlg_radar').checked ? '1' : '0');
+    const r = await request(api('/dialog/config'), { method: 'POST', body: form });
+    if (r.ok) { log('Настройки диалога сохранены на ESP32', 'ok'); dialogLoadConfig(); dialogPoll(); }
+    else { try { log('Настройки не сохранены: ' + JSON.parse(r.text).error, 'err'); } catch { /* текст уже в журнале */ } }
+}
+
+async function dialogCmd(cmd) {
+    const r = await request(api('/dialog/' + cmd));
+    if (!r.ok) {
+        let msg = r.text;
+        try { msg = JSON.parse(r.text).error || msg; } catch { /* текст как есть */ }
+        $('dlgInfo').textContent = 'ESP32: ' + msg;
+        return;
+    }
+    setTimeout(dialogPoll, 300);
+}
+
+async function dialogPoll() {
+    const r = await request(api('/dialog/status'), { timeout: 4000, quiet: true });
+    let d = null;
+    try { d = JSON.parse(r.text); } catch { /* не JSON */ }
+    if (!r.ok || !d) {
+        $('dlgState').textContent = r.status === 404 ? 'нет в прошивке' : 'нет связи';
+        dialogSchedule(false);
+        return;
+    }
+    const active = d.state !== 'idle';
+    $('dlgState').textContent = (DLG_STATES[d.state] || d.state) + (d.state === 'sleeping' ? ` ${d.sleep_left_s} с` : '');
+    $('dlgState').style.color = d.running ? 'var(--ok)' : '';
+    $('dlgStart').disabled = d.running;
+    $('dlgStop').disabled = !active;
+    const reason = DLG_REASONS[d.ended_reason] || d.ended_reason;
+    let info = d.running
+        ? `Разговор #${d.session} (${d.source}), ответов: ${d.turn}. Говорите, когда состояние «слушаю гостя».`
+        : d.session ? `Разговор #${d.session} завершен${reason ? ': ' + reason : ''}.` : 'Разговоров еще не было.';
+    if (d.state === 'sleeping') info += ' Потом, если человек все еще у двери, разговор начнется сначала. «Начать разговор» прерывает сон.';
+    if (d.last_error) info += ' Ошибка: ' + d.last_error;
+    info += ` История для LLM: ${d.history} сообщ.`;
+    $('dlgInfo').textContent = info;
+    dialogRenderLog(d.log || [], d.uptime_ms);
+    dialogSchedule(active);
+}
+
+// Пока идет разговор или сон - опрос раз в секунду, иначе вместе с общим автообновлением
+function dialogSchedule(active) {
+    if (active && !dlgTimer) dlgTimer = setInterval(dialogPoll, 1000);
+    if (!active && dlgTimer) { clearInterval(dlgTimer); dlgTimer = null; }
+}
+
+function dialogRenderLog(items, uptimeMs) {
+    const key = items.length + '|' + (items.length ? items[items.length - 1].ms + items[items.length - 1].text : '');
+    if (key === dlgLogKey) return;
+    dlgLogKey = key;
+    const box = $('dlgLog');
+    box.innerHTML = '';
+    const add = (parent, cls, text) => {
+        const el = document.createElement('div');
+        el.className = cls;
+        el.textContent = text;
+        parent.append(el);
+        return el;
+    };
+    if (!items.length) add(box, 'muted', 'Здесь появится расшифровка разговора: что услышал микрофон и что ответила дверь.');
+    const META = { stt_s: 'STT', llm_s: 'LLM', tts_s: 'TTS', audio_s: 'звук', speech_s: 'речь', sent_s: 'передано',
+                   lang: 'язык', reason: 'причина', noise_rms: 'фон', peak_rms: 'пик' };
+    const now = Date.now();
+    for (const it of items) {
+        const kind = it.kind === 'guest' || it.kind === 'assistant' ? it.kind : it.kind === 'error' ? 'error' : 'note';
+        const m = add(box, 'msg ' + kind, '');
+        const who = add(m, 'who', '');
+        add(who, '', { guest: '🧑 Гость (микрофон)', assistant: '🚪 Дверь (динамик)', vad: '🎙 Микрофон', error: '⚠ Ошибка', system: 'ℹ' }[it.kind] || it.kind);
+        add(who, 'mono', new Date(now - (uptimeMs - it.ms)).toLocaleTimeString());
+        add(m, '', it.text);
+        const meta = Object.entries(it).filter(([k]) => !['ms', 'kind', 'text'].includes(k))
+            .map(([k, v]) => `${META[k] || k} ${v}${k.endsWith('_s') ? ' с' : ''}`);
+        if (meta.length) add(m, 'meta', meta.join(' · '));
+    }
+    box.scrollTop = box.scrollHeight;
 }
 
 // ---------------------------------------------------------------- старт

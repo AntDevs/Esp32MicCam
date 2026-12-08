@@ -4,6 +4,7 @@
 #include "DoorVideo.h"
 #include "DoorServer.h"
 #include "DoorRadar.h"
+#include "DoorDialog.h"
 
 void setup() {
     Serial.begin(115200);
@@ -31,6 +32,9 @@ void setup() {
 // Инициализация радара (по умолчанию настроен на GPIO2 / Пин D1)
     doorRadar.begin();
 
+// Голосовой диалог: ESP32 ведет разговор, серверы STT/LLM/TTS - сервисы (настройки в NVS, /dialog/config)
+    doorDialog.begin();
+
     Serial.println("[EXIT] setup | return: void");
 }
 
@@ -43,6 +47,7 @@ void loop() {
         if (doorRadar.isPresenceDetected()) {
             Serial.println("[INFO] Радар: Человек обнаружен! Пробуждаем камеру.");
             doorVideo.start();
+            doorDialog.onPresence(true);
         } else {
             Serial.println("[INFO] Радар: Никого нет. Камера переведена в спящий режим.");
             doorVideo.stop();
