@@ -17,7 +17,7 @@ FONT_B = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
 
 COL = {'Shell': (225, 222, 212), 'Lid': (150, 155, 165), 'XIAO_ESP32S3_Sense': (60, 60, 60),
        'USB_C_plug': (90, 90, 90), 'HLK_LD2410C': (40, 80, 200), 'Speaker_3070': (70, 40, 40),
-       'NS4168_amp': (30, 140, 60)}
+       'NS4168_amp': (30, 140, 60), 'WiFi_FPC': (215, 150, 30)}
 DIM = (200, 30, 30)       # цвет размеров
 NOTE = (20, 70, 160)      # цвет выносок
 SS = 2                    # суперсэмплинг
@@ -175,7 +175,8 @@ g = P
 OW, OD, OH = P['_outer']
 FT, WALL, LT, LG = g['FRONT_T'], g['WALL'], g['LID_T'], g['LID_GAP']
 IW, ID, IH = g['IN_W'], g['IN_D'], g['IN_H']
-X0, X1 = -OW / 2, OW / 2
+X0, X1 = g['XL_OUT'], g['XR_OUT']          # камера на x = 0, отсек антенны справа
+BX0, BX1 = g['BAY_X0'], g['BAY_X1']
 YF, YB = -FT, ID + LT
 ZB, ZT = -WALL, IH + WALL
 CAMX, CAMZ = g['CAM_X'], g['CAM_Z']
@@ -185,9 +186,9 @@ GXM = max(abs(p[0]) for p in GR); GZ0 = min(p[1] for p in GR) - g['GRILLE_D'] / 
 GZ1 = max(p[1] for p in GR) + g['GRILLE_D'] / 2
 SZC, SZ0, SZ1 = g['S_ZC'], g['S_Z0'], g['S_Z1']
 RZ0, RZ1, RY0 = g['R_Z0'], g['R_Z1'], g['R_Y0']
-BX, BZ0, BZ1 = g['BOSS_X'], g['BOSS_ZS'][0], g['BOSS_ZS'][1]
+(BXL, BXR), BZ0, BZ1 = g['BOSS_XS'], g['BOSS_ZS'][0], g['BOSS_ZS'][1]
 USBY, UW, UH = g['USB_Y'], g['USB_HOLE_W'], g['USB_HOLE_H']
-LW = P['_lid'][0]
+LXL, LXR = -IW / 2 + LG, BX1 - LG
 KZ = g['KEY_Z']
 AHZ = g['A_Z0'] + g['A_HOLE_Z']
 XZ0, XZ1 = g['X_Z0'], g['X_Z1']
@@ -202,7 +203,9 @@ def bb(n):
     p = np.array(M[n]['p']); return p.min(0), p.max(0)
 
 
-comp = ['XIAO_ESP32S3_Sense', 'USB_C_plug', 'HLK_LD2410C', 'Speaker_3070', 'NS4168_amp']
+comp = [k for k in M if k not in ('Shell', 'Lid')]
+FPC = (g['ANT_FPC_Y0'], g['ANT_FPC_Y0'] + g['ANT_FPC_W'], g['ANT_FPC_Z0'], g['ANT_FPC_Z0'] + g['ANT_FPC_L'])
+CBL = (g['CBL_Y'], g['CBL_Z'] + g['CBL_H'] / 2)
 
 
 def front():
@@ -234,6 +237,7 @@ def back_comps():
     xc, rc, sc_, ac = (cen(n) for n in ('XIAO_ESP32S3_Sense', 'HLK_LD2410C', 'Speaker_3070', 'NS4168_amp'))
     return render(['Shell'] + comp, 180 + 35, 20, size=(640, 820), margin=70, title='Сзади, без крышки', anno=[
         Dim((-IW / 2, ID, IH), (IW / 2, ID, IH), X_, (0, 0, 10)),
+        Dim((BX0, ID, IH), (BX1, ID, IH), X_, (0, 0, 22)),
         Dim((-IW / 2, ID, 0), (-IW / 2, ID, IH), Z_, (-10, 0, 0)),
         Dim((X1, YF, ZT), (X1, YB, ZT), Y_, (0, 0, 10)),
         Note((xc[0], bb('XIAO_ESP32S3_Sense')[1][1], xc[2]), -90, 50, 'XIAO ESP32S3\nSense'),
@@ -246,22 +250,22 @@ def back_comps():
 def lid_inner():
     ac = cen('NS4168_amp')
     return render(['Lid', 'NS4168_amp'], -30, 20, title='Крышка изнутри + усилитель', anno=[
-        Dim((-LW / 2, ID, LG), (LW / 2, ID, LG), X_, (0, 0, -10)),
-        Dim((-LW / 2, ID, LG), (-LW / 2, ID, IH - LG), Z_, (-10, 0, 0)),
-        Dim((-BX, ID, BZ1), (BX, ID, BZ1), X_, (0, 0, 12)),
-        Dim((LW / 2, ID, BZ0), (LW / 2, ID, BZ1), Z_, (10, 0, 0)),
+        Dim((LXL, ID, LG), (LXR, ID, LG), X_, (0, 0, -10)),
+        Dim((LXL, ID, LG), (LXL, ID, IH - LG), Z_, (-10, 0, 0)),
+        Dim((BXL, ID, BZ1), (BXR, ID, BZ1), X_, (0, 0, 12)),
+        Dim((LXR, ID, BZ0), (LXR, ID, BZ1), Z_, (10, 0, 0)),
         Note((ac[0], bb('NS4168_amp')[0][1], ac[2]), 40, -40, 'NS4168\nна штыри Ø%s' % fmt(g['A_PEG_D'])),
-        Note((BX, ID, BZ0), 40, 30, '4×Ø%s, зенк. Ø%s' % (fmt(g['SCREW_D']), fmt(g['CSK_D']))),
+        Note((BXR, ID, BZ0), 40, 30, '4×Ø%s, зенк. Ø%s' % (fmt(g['SCREW_D']), fmt(g['CSK_D']))),
     ])
 
 
 def lid_wall():
     return render(['Lid'], 180 + 30, 15, title='Крышка, сторона к стене', anno=[
-        Dim((-LW / 2, YB, LG), (LW / 2, YB, LG), X_, (0, 0, -10)),
-        Dim((LW / 2, YB, LG), (LW / 2, YB, IH - LG), Z_, (10, 0, 0)),
-        Dim((0, YB, KZ[0]), (0, YB, KZ[1]), Z_, (-LW / 2 - 8, 0, 0)),
-        Dim((0, YB, LG), (0, YB, KZ[0]), Z_, (-LW / 2 - 8, 0, 0), text=fmt(KZ[0] - LG)),
-        Dim((LW / 2, YB, IH - LG), (LW / 2, ID, IH - LG), Y_, (0, 0, 8)),
+        Dim((LXL, YB, LG), (LXR, YB, LG), X_, (0, 0, -10)),
+        Dim((LXL, YB, LG), (LXL, YB, IH - LG), Z_, (-10, 0, 0)),
+        Dim((0, YB, KZ[0]), (0, YB, KZ[1]), Z_, (LXR + 8, 0, 0)),
+        Dim((0, YB, LG), (0, YB, KZ[0]), Z_, (LXR + 8, 0, 0), text=fmt(KZ[0] - LG)),
+        Dim((LXL, YB, IH - LG), (LXL, ID, IH - LG), Y_, (0, 0, 8)),
         Note((g['KEY_HEAD'] / 2 * 0.7, YB, KZ[1] - 3), 45, -30,
              'паз Ø%s + %s\nголовка ≤8, шейка ≤4' % (fmt(g['KEY_HEAD']), fmt(g['KEY_SLOT']))),
     ])
@@ -288,24 +292,45 @@ def section():
 
 
 def lower_back(with_comps):
-    names = ['Shell'] + (comp if with_comps else [])
-    an = [Dim((-IW / 2, ID, 0), (IW / 2, ID, 0), X_, (0, 0, -6))]
+    names = ['Shell'] + ([c for c in comp if c != 'WiFi_FPC'] if with_comps else [])
+    an = [Dim((-IW / 2, ID, 0), (IW / 2, ID, 0), X_, (0, 0, -6)),
+          Dim((BX0, ID, 0), (BX1, ID, 0), X_, (0, 0, -6))]
     if with_comps:
         xc, rc = cen('XIAO_ESP32S3_Sense'), cen('HLK_LD2410C')
-        an += [Dim((-BX, ID, BZ0), (BX, ID, BZ0), X_, (0, 0, -12)),
+        an += [Dim((BXL, ID, BZ0), (BXR, ID, BZ0), X_, (0, 0, -12)),
                Note((xc[0] + 3, bb('XIAO_ESP32S3_Sense')[1][1], xc[2]), 70, 40, 'XIAO + радиатор'),
                Note((rc[0] - 5, bb('HLK_LD2410C')[1][1], rc[2]), -70, -40, 'HLK-LD2410C')]
         title = 'Низ корпуса сзади, с компонентами'
     else:
-        hw = g['X_W'] / 2 + 0.2; rw = g['R_W'] / 2 + 0.25
+        hw = g['X_W'] / 2 + g['FIT']; rw = g['R_W'] / 2 + g['FIT']
         an += [Dim((-hw, 0, XZ1), (hw, 0, XZ1), X_, (0, 0, 4)),
                Dim((-rw, 0, RZ1), (rw, 0, RZ1), X_, (0, 0, 5)),
                Dim((-UW / 2, USBY + UH / 2, 0), (UW / 2, USBY + UH / 2, 0), X_, (0, 3, 0), star=True),
-               Dim((-BX, ID, BZ0), (BX, ID, BZ0), X_, (0, 0, -12)),
+               Dim((BXL, ID, BZ0), (BXR, ID, BZ0), X_, (0, 0, -12)),
                Note((-hw, 2, XZ0 + 8), -60, -20, 'направляющие XIAO'),
-               Note((rw, 2, RZ0 + 6), 60, -60, 'защелки радара')]
+               Note((rw, 2, RZ0 + 6), 60, -60, 'защелки радара'),
+               Note((BX0, CBL[0], CBL[1]), 60, 40, 'окно кабеля\nантенны'),
+               Note((g['UFL_SIDE'] * (g['X_W'] / 2 - 0.3 - g['UFL_W'] / 2), (g['PCB_Y1'] + g['SHIELD_Y']) / 2,
+                     XZ1 + g['FIT'] + 2.6), -80, -50, 'вырез под U.FL')]
         title = 'Низ корпуса сзади, без компонентов'
     return render(names, 180 + 25, 15, clip=(2, 52.0, 'lt'), size=(760, 900), title=title, anno=an)
+
+
+def bay():
+    vy = (g['SHIELD_Y'] + ID - 3) / 2
+    vz = g['X_Z0'] + 4 + (g['X_L'] - 8) / 2 + g['BAY_VENT_DZ']
+    return render(['Shell', 'WiFi_FPC'], 90, 0, clip=(0, P['_XB'], 'gt'), size=(600, 1500),
+                  title='Отсек антенны: стенка изнутри (лицо справа)', anno=[
+        Dim((BX1, YF, ZB), (BX1, YB, ZB), Y_, (0, 0, -10)),
+        Dim((BX1, YB, ZB), (BX1, YB, ZT), Z_, (0, 10, 0)),
+        Dim((BX1, FPC[0], FPC[3]), (BX1, FPC[1], FPC[3]), Y_, (0, 0, 6)),
+        Dim((BX1, FPC[1], FPC[2]), (BX1, FPC[1], FPC[3]), Z_, (0, 5, 0)),
+        Dim((BX1, YF, ZB), (BX1, YF, FPC[2]), Z_, (0, -8, 0), text=fmt(FPC[2] + WALL)),
+        Dim((BX1, YF, FPC[2]), (BX1, FPC[0], FPC[2]), Y_, (0, 0, -5), text=fmt(FPC[0] + FT)),
+        Note((BX1, (FPC[0] + FPC[1]) / 2, FPC[3] - 8), 90, 60,
+             'антенна Wi-Fi FPC %s×%s\nна клей, вертикально' % (fmt(g['ANT_FPC_L']), fmt(g['ANT_FPC_W']))),
+        Note((BX1, vy, vz), 90, 40, 'вентиляция'),
+    ])
 
 
 def sheet(views, fn):
@@ -321,4 +346,4 @@ def sheet(views, fn):
 
 if __name__ == '__main__':
     sheet([front(), front_iso(), back_comps(), lid_inner(), lid_wall()], 'preview.png')
-    sheet([section(), lower_back(True), lower_back(False)], 'preview_inside.png')
+    sheet([section(), lower_back(True), lower_back(False), bay()], 'preview_inside.png')

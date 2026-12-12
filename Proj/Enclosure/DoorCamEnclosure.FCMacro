@@ -10,6 +10,7 @@
   DoorCamEnclosure.FCStd   - модель: корпус, крышка и модели компонентов для проверки
   stl/Shell.stl            - корпус, печатать лицевой стороной на стол, без поддержек
   stl/Lid.stl              - задняя крышка, печатать наружной стороной на стол
+  (STL увеличены на SHRINK_XY в плоскости стола; FCStd, STEP и чертеж - номинальные)
   DoorCamEnclosure.step    - сборка для других CAD
 
 Оси: X - вправо (если смотреть на лицо), Y - вглубь (лицевая стенка внутри при y=0,
@@ -26,6 +27,16 @@ from FreeCAD import Vector as V
 # =============================================================================
 # ПАРАМЕТРЫ
 # =============================================================================
+# --- печать: Bambu Lab A1, сопло 0.4, слой 0.2, Alma PLA Pro+ (пресет Bambu PLA Tough+).
+#     Корпус печатается лицом на стол, крышка - стороной к стене, поэтому размеры по X и Z
+#     лежат в плоскости стола, а по Y - это высота печати. Зазоры - на сторону.
+LAYER     = 0.2    # высота слоя: зазоры по Y (высота печати) кратны ей
+FIT       = 0.25   # платы в направляющих (XIAO, радар), упор XIAO: вставляются рукой без люфта
+FIT_LOOSE = 0.3    # крышка в проеме корпуса, динамик между ребрами и торцевыми упорами
+SHRINK_XY = 0.3    # %, компенсация усадки в плоскости стола (только STL).
+                   # 0 - если усадку уже задает профиль пластика в слайсере.
+                   # Калибровка: SHRINK_XY += (129.8 - измеренная высота корпуса) / 129.8 * 100
+
 # --- корпус
 IN_W     = 34.0   # внутренняя ширина (динамик 30.9 + зазоры)
 IN_D     = 36.0   # внутренняя глубина: от лицевой стенки до крышки (ограничивают дюпоны на XIAO)
@@ -35,7 +46,7 @@ FRONT_T  = 2.4    # лицевая стенка
 LID_T    = 3.0    # задняя крышка
 R_OUT    = 6.0    # скругление углов корпуса (вид спереди)
 R_FRONT  = 1.2    # скругление кромки лицевой стороны
-LID_GAP  = 0.25   # зазор крышки в проеме
+LID_GAP  = FIT_LOOSE  # зазор крышки в проеме
 BOSS_R   = 3.5    # стойки под винты крышки
 PILOT_D  = 2.6    # отверстие под саморез M3 в стойке
 SCREW_D  = 3.4    # отверстие в крышке под M3
@@ -59,7 +70,8 @@ LENS_HOLE  = 9.0    # отверстие под объектив (внутри)
 LENS_CONE  = 14.0   # раскрыв конуса снаружи (угол обзора ~66-70 град)
 MIC_DX     = 5.4    # (!) микрофон MSM261 от центра платы по X (по DXF Seeed, вид спереди)
 MIC_DZ     = 13.0   # (!) микрофон от торца платы со стороны USB
-MIC_HOLE   = 1.2    # три отверстия микрофона
+MIC_HOLE   = 1.3    # три отверстия микрофона (печатаются ~1.15)
+MIC_P      = 2.0    # шаг отверстий микрофона: перемычка 0.7 = 2 линии сопла 0.4
 USB_HOLE_W = 13.0   # (!) окно под литой корпус штекера USB-C (ширина)
 USB_HOLE_H = 8.0    # (!) и высота окна; померяйте свой кабель
 
@@ -92,12 +104,29 @@ A_ZC     = 80.0    # центр платы по Z
 A_STAND  = 2.0     # стойки под платой
 A_HOLE_Z = 15.0    # отверстия LEGO: от края с разъемом I2S
 A_HOLE_X = 8.0     # и +-8 мм от оси платы
-A_PEG_D  = 4.7     # штырь под отверстие 4.8 (посадка с натягом/на клей)
+A_PEG_D  = 4.6     # штырь под отверстие LEGO 4.8: печатается ~4.7, плотно; болтается - капля клея
 
 # --- крепление на стену (крышка): два "ключевых" паза под винт с головкой до 8 мм
 KEY_Z    = (36.0, 106.0)
 KEY_HEAD = 8.5
 KEY_SLOT = 4.2
+
+# --- отсек антенны Wi-Fi: справа (если смотреть на лицо), во всю высоту, за перегородкой.
+#     Снаружи корпус гладкий, отсек не выделяется. У XIAO ESP32S3 нет антенны на плате,
+#     только разъем U.FL: у торца, противоположного USB-C (у нас - сверху), на стороне
+#     компонентов (к крышке). Кабель идет через вырез в упоре XIAO и окно в перегородке.
+BAY_W      = 12.6      # внутренняя ширина отсека: корпус шире на BAY_W + PART_T = 15
+PART_T     = 2.4       # перегородка между основным отсеком и отсеком антенны
+UFL_SIDE   = -1        # (!) сторона разъема U.FL на XIAO: -1 = слева, если смотреть на лицо
+UFL_W      = 4.0       # вырез в верхнем упоре XIAO под штекер U.FL и кабель, от края платы
+CBL_Z      = 24.6      # окно кабеля в перегородке: низ (между упором XIAO и радаром)
+CBL_H      = 3.0       #   высота окна
+CBL_W      = 4.0       #   ширина окна (вглубь)
+CBL_Y      = 14.5      #   центр окна вглубь - на уровне штекера U.FL
+ANT_FPC_L  = 40.0      # FPC-антенна из комплекта XIAO: 40 x 20 (у запасной A-02 37.4 x 17.5),
+ANT_FPC_W  = 20.0      #   клеится вертикально на наружную стенку отсека (стенка гладкая -
+ANT_FPC_Z0 = 30.0      #   подойдет любая плоская антенна до ~120 x 34); низ антенны
+BAY_VENT_DZ = 4.0      # щели наружной стенки отсека выше щелей XIAO: внизу угловая стойка
 
 # --- вентиляция (радиатор XIAO)
 VENT_W   = 1.6
@@ -106,7 +135,12 @@ VENT_N   = 4
 # =============================================================================
 # производные величины
 # =============================================================================
-W  = IN_W + 2 * WALL
+XL_OUT = -IN_W / 2 - WALL         # левая наружная плоскость
+BAY_X0 = IN_W / 2 + PART_T         # отсек антенны: внутренние стенки
+BAY_X1 = BAY_X0 + BAY_W
+XR_OUT = BAY_X1 + WALL             # правая наружная плоскость
+W  = XR_OUT - XL_OUT               # ширина корпуса
+X_MID = (XL_OUT + XR_OUT) / 2      # середина корпуса (ось камеры - x = 0)
 YB = IN_D + LID_T                  # задняя плоскость
 X_Z0 = USB_GAP + USB_OUT           # нижний край платы XIAO
 X_Z1 = X_Z0 + X_L
@@ -126,7 +160,8 @@ S_BACK = S_GAP + S_D
 A_Z0   = A_ZC - A_L / 2
 A_PCB_Y1 = IN_D - A_STAND
 A_PCB_Y0 = A_PCB_Y1 - 1.6
-BOSS_X = IN_W / 2 - BOSS_R + 0.3
+ANT_FPC_Y0 = (IN_D - ANT_FPC_W) / 2
+BOSS_XS = (-(IN_W / 2 - BOSS_R + 0.3), BAY_X1 - BOSS_R + 0.3)   # стойки в наружных углах
 BOSS_ZS = (BOSS_R - 0.3, IN_H - BOSS_R + 0.3)
 
 
@@ -188,32 +223,38 @@ def union(shapes):
 # КОРПУС
 # =============================================================================
 def make_shell():
-    outer = fillet_y_edges(box(-W / 2, W / 2, -FRONT_T, YB, -WALL, IN_H + WALL), R_OUT)
+    outer = fillet_y_edges(box(XL_OUT, XR_OUT, -FRONT_T, YB, -WALL, IN_H + WALL), R_OUT)
     try:
         front_edges = [e for e in outer.Edges
                        if all(abs(v.Point.y + FRONT_T) < 1e-6 for v in e.Vertexes)]
         outer = outer.makeFillet(R_FRONT, front_edges)
     except Exception as ex:
         App.Console.PrintWarning("Скругление лица пропущено: %s\n" % ex)
-    inner = fillet_y_edges(box(-IN_W / 2, IN_W / 2, 0, YB + 1, 0, IN_H), R_OUT - WALL)
-    shell = outer.cut(inner)
+    ri = R_OUT - WALL
+    cavities = [fillet_y_edges(box(-IN_W / 2, IN_W / 2, 0, YB + 1, 0, IN_H), ri),      # основной
+                fillet_y_edges(box(BAY_X0, BAY_X1, 0, YB + 1, 0, IN_H), ri),           # антенна
+                fillet_y_edges(box(-IN_W / 2, BAY_X1, IN_D, YB + 1, 0, IN_H), ri)]     # под крышку
+    shell = outer.cut(cavities)   # перегородка - от лицевой стенки до крышки
 
     add = []
     # стойки под винты крышки (в углах, на всю глубину)
     for bz in BOSS_ZS:
-        for sx in (-1, 1):
-            add.append(cyl_y(sx * BOSS_X, bz, BOSS_R, 0, IN_D))
+        for bx in BOSS_XS:
+            add.append(cyl_y(bx, bz, BOSS_R, 0, IN_D))
 
     # --- XIAO: упор сверху против усилия штекера USB (контакт по основной плате и экрану,
     #     спереди свободно - там шлейф камеры огибает торец платы)
     hw = X_W / 2
-    sz0, sz1 = X_Z1 + 0.2, X_Z1 + 2.8
+    sz0, sz1 = X_Z1 + FIT, X_Z1 + FIT + 2.6
     add.append(box(X_X - hw + 0.3, X_X + hw - 0.3, PCB_Y0 - 1.0, SHIELD_Y, sz0, sz1))
+    # вырез под штекер U.FL и его кабель (над основной платой, упор по плате сохраняется)
+    cut_ufl = box(X_X + UFL_SIDE * (hw - 0.3), X_X + UFL_SIDE * (hw - 0.3 - UFL_W),
+                  PCB_Y1 - 0.01, SHIELD_Y + 0.01, sz0 - 0.01, sz1 + 0.01)
     for sx in (-1, 1):   # опоры упора от лицевой стенки, по краям (шлейф по центру)
         add.append(box(X_X + sx * (hw - 0.3), X_X + sx * (hw - 2.6), 0, PCB_Y0 - 1.0, sz0, sz1))
     # боковые направляющие по краям платы расширения (перед штырями разъемов)
     for sx in (-1, 1):
-        x0 = X_X + sx * (hw + 0.2)
+        x0 = X_X + sx * (hw + FIT)
         add.append(box(x0, x0 + sx * 1.4, 0, PCB_Y0 - 0.3,
                        X_Z0 + 4, X_Z1 - 4))
 
@@ -224,9 +265,9 @@ def make_shell():
         for zz in (R_Z0, R_Z1 - 2.0):
             add.append(box(sx * (rh - 2.0), sx * (rh - 0.1), R_PAD, R_Y0, zz, zz + 2.0)
                        if sx > 0 else box(sx * (rh - 0.1), sx * (rh - 2.0), R_PAD, R_Y0, zz, zz + 2.0))
-    lip0 = R_Y1 + 0.15
+    lip0 = R_Y1 + LAYER   # один слой: зазор по высоте печати
     for sx in (-1, 1):
-        g0, g1 = rh + 0.25, rh + 1.45
+        g0, g1 = rh + FIT, rh + FIT + 1.2
         add.append(box(min(sx * g0, sx * g1), max(sx * g0, sx * g1), R_PAD, lip0 + 1.4,
                        R_Z0 + 2.5, R_Z1 - 2.5))
         # зуб защелки: скос наружу, плата заходит сзади и защелкивается
@@ -239,18 +280,18 @@ def make_shell():
     add.append(ring)
     for sx in (-1, 1):
         for z0 in (S_Z0 + 6, S_Z1 - 18):
-            x0 = sx * (S_W / 2 + 0.3)
+            x0 = sx * (S_W / 2 + FIT_LOOSE)
             add.append(box(min(x0, sx * IN_W / 2), max(x0, sx * IN_W / 2), 0, S_GAP + 6, z0, z0 + 12))
-    add.append(box(-6, 6, 0, S_GAP + 6, S_Z0 - 1.9, S_Z0 - 0.3))
-    add.append(box(-6, 6, 0, S_GAP + 6, S_Z1 + 0.3, S_Z1 + 1.9))
+    add.append(box(-6, 6, 0, S_GAP + 6, S_Z0 - FIT_LOOSE - 1.6, S_Z0 - FIT_LOOSE))
+    add.append(box(-6, 6, 0, S_GAP + 6, S_Z1 + FIT_LOOSE, S_Z1 + FIT_LOOSE + 1.6))
 
     shell = shell.fuse(add)
 
-    cut = []
+    cut = [cut_ufl]
     # объектив: цилиндр + конус наружу
     cut.append(cone_y(CAM_X, CAM_Z, LENS_CONE / 2, LENS_HOLE / 2, -FRONT_T - 0.01, 0.01))
     # микрофон
-    for dz in (-1.6, 0, 1.6):
+    for dz in (-MIC_P, 0, MIC_P):
         cut.append(cyl_y(X_X + MIC_DX, X_Z0 + MIC_DZ + dz, MIC_HOLE / 2, -FRONT_T - 1, 0.5))
     # решетка динамика: шестиугольная сетка внутри овала диффузора
     a, b = S_CONE_A - 1.2, S_CONE_B - 1.2
@@ -267,18 +308,19 @@ def make_shell():
         row += 1
     # окно USB-C в дне
     cut.append(rounded_rect_z(X_X, USB_Y, USB_HOLE_W, USB_HOLE_H, -WALL - 1, 0.5))
-    # вентиляция по бокам у радиатора: щели вдоль Y
-    for sx in (-1, 1):
-        for i in range(VENT_N):
-            zc = X_Z0 + 4 + i * (X_L - 8) / max(VENT_N - 1, 1)
-            cut.append(box(sx * (IN_W / 2 - 0.5), sx * (W / 2 + 0.5), SHIELD_Y, IN_D - 3,
-                           zc - VENT_W / 2, zc + VENT_W / 2) if sx > 0 else
-                       box(sx * (W / 2 + 0.5), sx * (IN_W / 2 - 0.5), SHIELD_Y, IN_D - 3,
-                           zc - VENT_W / 2, zc + VENT_W / 2))
+    # вентиляция радиатора XIAO, щели вдоль Y: левая стенка, перегородка и наружная стенка отсека
+    for i in range(VENT_N):
+        zc = X_Z0 + 4 + i * (X_L - 8) / max(VENT_N - 1, 1)
+        for x0, x1, dz in ((XL_OUT - 0.5, -IN_W / 2 + 0.5, 0),
+                           (IN_W / 2 - 0.5, BAY_X0 + 0.5, 0),
+                           (BAY_X1 - 0.5, XR_OUT + 0.5, BAY_VENT_DZ)):
+            cut.append(box(x0, x1, SHIELD_Y, IN_D - 3, zc + dz - VENT_W / 2, zc + dz + VENT_W / 2))
+    # окно для кабеля антенны в перегородке
+    cut.append(box(IN_W / 2 - 0.5, BAY_X0 + 0.5, CBL_Y - CBL_W / 2, CBL_Y + CBL_W / 2, CBL_Z, CBL_Z + CBL_H))
     # отверстия под саморезы крышки
     for bz in BOSS_ZS:
-        for sx in (-1, 1):
-            cut.append(cyl_y(sx * BOSS_X, bz, PILOT_D / 2, IN_D - 12, YB + 1))
+        for bx in BOSS_XS:
+            cut.append(cyl_y(bx, bz, PILOT_D / 2, IN_D - 12, YB + 1))
     shell = shell.cut(cut)
     return shell.removeSplitter()
 
@@ -288,7 +330,7 @@ def make_shell():
 # =============================================================================
 def make_lid():
     g = LID_GAP
-    lid = fillet_y_edges(box(-IN_W / 2 + g, IN_W / 2 - g, IN_D, YB, g, IN_H - g), R_OUT - WALL - g)
+    lid = fillet_y_edges(box(-IN_W / 2 + g, BAY_X1 - g, IN_D, YB, g, IN_H - g), R_OUT - WALL - g)
     add = []
     # прижим XIAO к лицевой стенке (через радиатор; подложите тонкий поролон)
     xc = (X_Z0 + X_Z1) / 2
@@ -310,9 +352,9 @@ def make_lid():
 
     cut = []
     for bz in BOSS_ZS:
-        for sx in (-1, 1):
-            cut.append(cyl_y(sx * BOSS_X, bz, SCREW_D / 2, IN_D - 1, YB + 1))
-            cut.append(cone_y(sx * BOSS_X, bz, SCREW_D / 2, CSK_D / 2, YB - (CSK_D - SCREW_D) / 2, YB + 0.01))
+        for bx in BOSS_XS:
+            cut.append(cyl_y(bx, bz, SCREW_D / 2, IN_D - 1, YB + 1))
+            cut.append(cone_y(bx, bz, SCREW_D / 2, CSK_D / 2, YB - (CSK_D - SCREW_D) / 2, YB + 0.01))
     for kz in KEY_Z:
         cut.append(cyl_y(0, kz, KEY_HEAD / 2, IN_D - 3.0, YB + 1))                     # вход головки
         cut.append(box(-KEY_SLOT / 2, KEY_SLOT / 2, IN_D - 1, YB + 1, kz, kz + 9))         # паз под шейку
@@ -358,6 +400,9 @@ def make_components():
         box(-A_W / 2, A_W / 2, A_PCB_Y0, A_PCB_Y1, A_Z0, A_Z0 + A_L),
         box(-7.5, 7.5, A_PCB_Y1 - A_H, A_PCB_Y0, A_Z0, A_Z0 + 6),              # PH2.0 5pin (I2S)
         box(-4, A_W / 2, A_PCB_Y1 - A_H, A_PCB_Y0, A_Z0 + A_L - 9, A_Z0 + A_L)])  # клеммник + PH2.0 2pin
+    # антенна Wi-Fi: FPC на наружной стенке отсека (0.3 с липким слоем)
+    c['WiFi_FPC'] = box(BAY_X1 - 0.3, BAY_X1, ANT_FPC_Y0, ANT_FPC_Y0 + ANT_FPC_W,
+                        ANT_FPC_Z0, ANT_FPC_Z0 + ANT_FPC_L)
     # отверстия LEGO в усилителе
     for sx in (-1, 1):
         c['NS4168_amp'] = c['NS4168_amp'].cut(cyl_y(sx * A_HOLE_X, A_Z0 + A_HOLE_Z, 2.4, A_PCB_Y0 - 1, A_PCB_Y1 + 1))
@@ -406,17 +451,21 @@ def main():
         o_shell.ViewObject.ShapeColor = (0.85, 0.85, 0.82); o_shell.ViewObject.Transparency = 55
         o_lid.ViewObject.ShapeColor = (0.6, 0.6, 0.62)
         colors = {'XIAO_ESP32S3_Sense': (0.15, 0.15, 0.15), 'USB_C_plug': (0.3, 0.3, 0.3),
+                  'WiFi_FPC': (0.75, 0.55, 0.1),
                   'HLK_LD2410C': (0.1, 0.25, 0.7), 'Speaker_3070': (0.2, 0.2, 0.2), 'NS4168_amp': (0.1, 0.1, 0.1)}
         for k, o in objs.items():
             o.ViewObject.ShapeColor = colors.get(k, (0.5, 0.5, 0.5))
         Gui.SendMsgToActiveView('ViewFit')
 
     os.makedirs(os.path.join(here, 'stl'), exist_ok=True)
+    import Mesh
+    k = 1.0 + SHRINK_XY / 100.0
+    scale = App.Matrix(); scale.scale(V(k, 1.0, k))     # X и Z - плоскость стола для обеих деталей
     for o, fn in ((o_shell, 'Shell.stl'), (o_lid, 'Lid.stl')):
-        o.Shape.tessellate(0.05)
-        import Mesh
         m = Mesh.Mesh(o.Shape.tessellate(0.03))
+        m.transform(scale)
         m.write(os.path.join(here, 'stl', fn))
+    App.Console.PrintMessage("STL: компенсация усадки +%.2f %% по X и Z\n" % SHRINK_XY)
     Part.export([o_shell, o_lid] + list(objs.values()), os.path.join(here, name + '.step'))
     doc.saveAs(os.path.join(here, name + '.FCStd'))
     App.Console.PrintMessage("Сохранено в %s\n" % here)

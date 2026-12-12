@@ -77,13 +77,26 @@ def section_faces(shape, axis, val, f, u):
                 pts = []
                 for e in w.OrderedEdges:
                     n = 2 if isinstance(e.Curve, Part.Line) else max(8, int(e.Length / 0.25))
-                    pts += [pt2(p, ruf) for p in e.discretize(n)]
+                    seg = [pt2(p, ruf) for p in e.discretize(n)]
+                    if pts:   # ребра в контуре могут быть направлены навстречу: сшиваем по ближнему концу
+                        d0 = math.hypot(seg[0][0] - pts[-1][0], seg[0][1] - pts[-1][1])
+                        d1 = math.hypot(seg[-1][0] - pts[-1][0], seg[-1][1] - pts[-1][1])
+                        if d1 < d0:
+                            seg.reverse()
+                    elif len(w.OrderedEdges) > 1:
+                        e2 = w.OrderedEdges[1]
+                        q = [pt2(e2.Vertexes[0].Point, ruf), pt2(e2.Vertexes[-1].Point, ruf)]
+                        if min(math.hypot(seg[0][0] - a[0], seg[0][1] - a[1]) for a in q) < \
+                           min(math.hypot(seg[-1][0] - a[0], seg[-1][1] - a[1]) for a in q):
+                            seg.reverse()
+                    pts += seg
                 polys.append(pts)
     return polys
 
-def half(shape, keep_neg_x=True):
+def half(shape, x0=0.0):
+    """Часть детали с x <= x0."""
     big = 1000
-    b = Part.makeBox(big, big, big, V(-big if keep_neg_x else 0, -big / 2, -big / 2))
+    b = Part.makeBox(big, big, big, V(x0 - big, -big / 2, -big / 2))
     return shape.common(b)
 
 views = {}
@@ -94,6 +107,12 @@ BOTTOM = ((0, 0, 1), (0, -1, 0))    # вид снизу
 SECT = ((-1, 0, 0), (0, 0, 1))      # разрез по X=0, смотрим со стороны +X
 
 views['front'] = project(shell, *FRONT)
+views['right'] = project(shell, *SECT)          # вид справа: наружная стенка отсека антенны
+# разрез Б-Б: в отсеке антенны, между перегородкой и угловыми стойками (стойки не задевает)
+XB = (ns['BAY_X0'] + ns['BOSS_XS'][1] - ns['BOSS_R']) / 2
+sh_b = half(shell, XB)
+views['secB'] = project(sh_b, *SECT)
+views['secB']['hatch'] = section_faces(sh_b, 'x', XB, *SECT)
 views['left'] = project(shell, *LEFT)
 views['back'] = project(shell, *BACK)
 views['bottom'] = project(shell, *BOTTOM)
@@ -132,12 +151,13 @@ while z <= a + 1e-6:
     z += P['GRILLE_P'] * math.sqrt(3) / 2
     row += 1
 
-params = {k: v for k, v in ns.items() if k.isupper() and isinstance(v, (int, float, tuple, list))}
+params = {k: v for k, v in ns.items() if k.isupper() and isinstance(v, (int, float, tuple, list, str))}
 obb = shell.optimalBoundingBox()
 params['_outer'] = [obb.XLength, obb.YLength, obb.ZLength]
 lbb = lid.optimalBoundingBox()
 params['_lid'] = [lbb.XLength, lbb.YLength, lbb.ZLength]
 params['_grille'] = grille
+params['_XB'] = XB
 params['_vol'] = [shell.Volume, lid.Volume]
 
 json.dump({'views': views, 'params': params}, open(os.path.join(BUILD, 'views.json'), 'w'))

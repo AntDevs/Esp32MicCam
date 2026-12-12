@@ -8,4 +8,4 @@ $FC DoorCamEnclosure.FCMacro
 $FC tools/export_views.py
 python3 tools/drawing.py
 python3 tools/previews.py
-rm -rf _build tools/__pycache__ ./*.FCBak
+rm -rf tools/__pycache__ ./*.FCBak   # _build/ оставляем (в .gitignore): для быстрой перерисовки чертежа
