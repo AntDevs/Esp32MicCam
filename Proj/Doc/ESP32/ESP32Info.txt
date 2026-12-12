@@ -42,3 +42,25 @@ The digital microphone is also carried with the board for voice sensing and audi
 pre-trained Artificial Intelligence (AI) models and no-code deployment to XIAO ESP32S3 Sense.
 
 // *****************************************************************************************//
+
+
+сгенерируй модель для 3D принтера Где будут размещаться 
+все компоненты двери камера радар спикер. 
+кабель USB будет подключаться снизу. 
+
+companets ditals
+-----------------------      
+ESP32
+-------
+https://www.seeedstudio.com/XIAO-ESP32S3-Sense-p-5639.html
+Seeed Studio XIAO ESP32 S3 Sense: Seeeduino Xiao ESP32S3 Sense, 
+OV3660 Camera Dev Board, 2.4GHz Wi-Fi, BLE, Microphone, for Ardui with coller
+
+
+I2S Audio Amplifier Module NS4168
+--------------------------
+https://github.com/nulllaborg/i2s_audio_amplifier_module 
+
+HLK-LD2410C
+------------------
+https://www.hlktech.com/en/Goods-239.html

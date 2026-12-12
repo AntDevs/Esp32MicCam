@@ -74,6 +74,8 @@
     .msg .who { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; }
     .msg .meta { font: 10px/1.4 ui-monospace, monospace; color: var(--muted); margin-top: 4px; }
     .dlg-state { font-size: 16px; font-weight: 600; }
+    .dlg-mode { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; margin: 4px 0 8px; }
+    .dlg-mode label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
     .dlg-form { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; margin-top: 8px; }
     .dlg-form input[type=text], .dlg-form textarea { width: 100%; }
     textarea { background: var(--inner); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
@@ -248,18 +250,23 @@
     <!-- Голосовой диалог -->
     <div class="card">
         <h2><span style="color:var(--accent)">●</span> Голосовой диалог</h2>
-        <p class="muted">ESP32 ведет разговор сама: радар → приветствие (TTS) → микрофон → STT → LLM → TTS → динамик.
-            Общение только голосом. Если гость молчит, диалог засыпает и потом начинается сначала.</p>
+        <div class="dlg-mode">
+            <span class="muted">Микрофон и динамик:</span>
+            <label><input type="radio" name="dlgMode" value="esp32" onchange="dialogSetMode(this.value)" checked> ESP32 (дверь)</label>
+            <label><input type="radio" name="dlgMode" value="pc" onchange="dialogSetMode(this.value)"> этого компьютера</label>
+        </div>
+        <p class="muted" id="dlgDesc"></p>
         <div class="row">
             <button class="b-ok" id="dlgStart" onclick="dialogCmd('start')">🎙 Начать разговор</button>
             <button class="b-err" id="dlgStop" onclick="dialogCmd('stop')">⏹ Закончить</button>
             <span class="grow"></span>
+            <span id="dlgLevel" class="muted mono" title="Уровень микрофона компьютера"></span>
             <span class="muted">Состояние:</span> <span id="dlgState" class="dlg-state">—</span>
         </div>
         <p id="dlgInfo" class="muted"></p>
         <div id="dlgLog" class="chat"></div>
         <details style="margin-top: 8px" id="dlgSettings">
-            <summary class="muted" style="cursor: pointer">Настройки диалога (хранятся в ESP32)</summary>
+            <summary class="muted" style="cursor: pointer">Настройки диалога (хранятся в ESP32, режим «компьютер» берет их из этих полей)</summary>
             <div class="dlg-form">
                 <label class="muted" for="dlg_server">Сервер STT/TTS</label>
                 <input type="text" id="dlg_server" placeholder="http://192.168.0.195:8000">
@@ -434,7 +441,7 @@ async function refreshStatus(manual = false) {
     // Голосовой диалог: настройки из статуса ESP32, состояние разговора - через её прокси /dialog/status
     if (st.dialog) {
         if (!dlgConfigLoaded) dialogLoadConfig();
-        if (!dlgTimer) dialogPoll();
+        if (!dlgTimer && dlgMode === 'esp32') dialogPoll();
     }
     if (typeof st.spk.volume === 'number' && !spkVolumeSynced) {
         spkVolumeSynced = true;
@@ -1071,6 +1078,27 @@ const DLG_FIELDS = ['server', 'llm_url', 'model', 'greeting', 'prompt', 'max_tok
 let dlgTimer = null;
 let dlgLogKey = '';
 let dlgConfigLoaded = false;
+let dlgConfig = {};   // последние настройки из ESP32 (там есть и поля, которых нет в форме, например ctx)
+let dlgMode = 'esp32';
+const DLG_DESC = {
+    esp32: 'ESP32 ведет разговор сама: радар → приветствие (TTS) → микрофон → STT → LLM → TTS → динамик. ' +
+           'Общение только голосом. Если гость молчит, диалог засыпает и потом начинается сначала.',
+    pc: 'Тот же разговор, но через микрофон и динамик этого компьютера: браузер делает то же, что ESP32 ' +
+        '(приветствие → микрофон → STT → LLM → TTS → динамик) с теми же сервером и настройками. ' +
+        'Радара нет: разговор начинается кнопкой и заканчивается, если гость молчит. Лучше в наушниках.'
+};
+
+function dialogSetMode(mode) {
+    if (mode !== 'esp32' && mode !== 'pc') mode = 'esp32';
+    if (mode !== dlgMode && pc.running) pcStop();
+    dlgMode = mode;
+    localStorage.setItem('dlgMode', mode);
+    document.querySelector(`input[name=dlgMode][value=${mode}]`).checked = true;
+    $('dlgDesc').textContent = DLG_DESC[mode];
+    dlgLogKey = '';
+    if (mode === 'pc') { dialogSchedule(false); pcRender(); }
+    else { $('dlgStart').disabled = false; $('dlgStop').disabled = false; dialogPoll(); }
+}
 
 async function dialogLoadConfig() {
     const r = await request(api('/dialog/config'), { quiet: true });
@@ -1079,6 +1107,7 @@ async function dialogLoadConfig() {
     try { d = JSON.parse(r.text); } catch { return; }
     for (const f of DLG_FIELDS) $('dlg_' + f).value = d[f] ?? '';
     $('dlg_radar').checked = !!d.radar;
+    dlgConfig = d;
     dlgConfigLoaded = true;
     if (!d.server) $('dlgSettings').open = true;
 }
@@ -1093,6 +1122,7 @@ async function dialogSaveConfig() {
 }
 
 async function dialogCmd(cmd) {
+    if (dlgMode === 'pc') return cmd === 'start' ? pcStart() : pcStop();
     const r = await request(api('/dialog/' + cmd));
     if (!r.ok) {
         let msg = r.text;
@@ -1104,7 +1134,9 @@ async function dialogCmd(cmd) {
 }
 
 async function dialogPoll() {
+    if (dlgMode !== 'esp32') { dialogSchedule(false); return; }
     const r = await request(api('/dialog/status'), { timeout: 4000, quiet: true });
+    if (dlgMode !== 'esp32') return; // режим сменили, пока ждали ответ
     let d = null;
     try { d = JSON.parse(r.text); } catch { /* не JSON */ }
     if (!r.ok || !d) {
@@ -1166,8 +1198,382 @@ function dialogRenderLog(items, uptimeMs) {
     box.scrollTop = box.scrollHeight;
 }
 
+// ---------------------------------------------------------------- диалог через компьютер
+// Браузер повторяет то, что делает прошивка (DoorDialog.cpp), с теми же маршрутами сервера:
+// WS /device/stt-ws (поток микрофона, конец фразы находит сервер), POST /device/llm, POST /device/tts.
+const pc = {
+    running: false, stop: false, state: 'idle', session: 0, turn: 0, endReason: '', error: '',
+    log: [], history: [],
+    ctx: null, stream: null, proc: null, onPcm: null, ws: null, player: null, wake: null
+};
+const DLG_DEFAULT_PROMPT = // как DEFAULT_PROMPT в DoorDialog.cpp: если ESP32 недоступна и поле пустое
+    "Ты вежливый голосовой ассистент умной входной двери. Ты говоришь с человеком, который стоит снаружи у двери. " +
+    "Ты не можешь открыть дверь, не приглашаешь войти и не сообщаешь, дома ли хозяева. " +
+    "Твоя задача: узнать, кто пришел и зачем, и принять сообщение для хозяев. " +
+    "Курьеру предложи оставить посылку у двери. Не выдумывай факты о доме и хозяевах. " +
+    "Отвечай одним коротким предложением, не длиннее пятнадцати слов. " +
+    "Не используй markdown, списки, эмодзи и спецсимволы. Числа пиши словами.";
+const DLG_DEFAULT_SERVER = 'http://192.168.0.195:8000';
+const PC_LOG_MAX = 40;
+const PC_HISTORY_MAX = 20;
+
+function pcAddLog(kind, text, meta = {}) {
+    pc.log.push({ ms: Date.now(), kind, text, ...meta });
+    if (pc.log.length > PC_LOG_MAX) pc.log.shift();
+    pcRender();
+}
+function pcSetState(state) { pc.state = state; pcRender(); }
+
+function pcRender() {
+    if (dlgMode !== 'pc') return;
+    $('dlgState').textContent = DLG_STATES[pc.state] || pc.state;
+    $('dlgState').style.color = pc.running ? 'var(--ok)' : '';
+    $('dlgStart').disabled = pc.running;
+    $('dlgStop').disabled = !pc.running;
+    const reason = DLG_REASONS[pc.endReason] || pc.endReason;
+    let info = pc.running
+        ? `Разговор #${pc.session} (компьютер), ответов: ${pc.turn}. Говорите, когда состояние «слушаю гостя».`
+        : pc.session ? `Разговор #${pc.session} завершен${reason ? ': ' + reason : ''}.` : 'Разговоров еще не было.';
+    if (pc.error) info += ' Ошибка: ' + pc.error;
+    info += ` История для LLM: ${pc.history.length} сообщ.`;
+    $('dlgInfo').textContent = info;
+    dialogRenderLog(pc.log, Date.now());
+}
+
+// Настройки - из полей формы (их заполняет ESP32), пустые - значения по умолчанию прошивки
+function pcConfig() {
+    const v = f => $('dlg_' + f).value.trim();
+    const n = (f, def) => { const x = parseFloat(v(f)); return Number.isFinite(x) && x > 0 ? x : def; };
+    // ESP32 может быть недоступна (настройки не загрузились): тогда последний адрес или адрес по умолчанию
+    const server = (v('server') || localStorage.getItem('dlgServer') || DLG_DEFAULT_SERVER).replace(/\/+$/, '');
+    return {
+        server,
+        llmUrl: v('llm_url') || server + '/device/llm',
+        model: v('model') || 'qwen3.5:4b',
+        greeting: v('greeting') || 'Здравствуйте! Чем могу помочь?',
+        prompt: v('prompt') || dlgConfig.prompt || DLG_DEFAULT_PROMPT,
+        maxTokens: Math.round(n('max_tokens', 80)),
+        temperature: (x => Number.isFinite(x) && x >= 0 ? x : 0.6)(parseFloat(v('temperature'))),
+        ctx: dlgConfig.ctx || 2048,
+        historyMin: n('history_min', 10),
+        noSpeechSec: Math.round(n('no_speech_s', 10)),
+        maxTurns: Math.round(n('max_turns', 10)),
+        phraseSec: Math.round(n('phrase_s', 15))
+    };
+}
+
+function pcStopped() { if (pc.stop) throw new Error('stopped'); }
+
+// Микрофон: моно 16 кГц, PCM 16 бит кусками по 64 мс. Если браузер не умеет AudioContext на 16 кГц
+// с микрофоном (Firefox), контекст работает на родной частоте, а звук прореживается здесь
+async function pcMicOpen() {
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)
+        throw new Error('браузер дает микрофон только странице с https, localhost или открытой как файл. ' +
+            `Панель открыта с ${location.origin}: откройте файл esp32_panel.html с диска (адрес ESP32 укажите вверху) ` +
+            `или разрешите ${location.origin} в chrome://flags/#unsafely-treat-insecure-origin-as-secure`);
+    try {
+        pc.stream = await navigator.mediaDevices.getUserMedia({
+            // Без АРУ: VAD на сервере сравнивает энергию с фоном, АРУ поднимала бы фон в паузах
+            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false }
+        });
+    } catch (e) {
+        if (e.name === 'NotAllowedError')
+            throw new Error('браузер не дал доступ к микрофону. Разрешите микрофон для этой страницы ' +
+                '(значок слева от адреса). Встроенный браузер Claude микрофон не дает: откройте панель в Chrome или Firefox');
+        if (e.name === 'NotFoundError') throw new Error('микрофон не найден: подключите его или выберите в системе');
+        if (e.name === 'NotReadableError') throw new Error('микрофон занят другой программой или недоступен системе');
+        throw new Error(`микрофон: ${e.name}: ${e.message}`);
+    }
+    let src;
+    try {
+        pc.ctx = new AudioContext({ sampleRate: 16000 });
+        src = pc.ctx.createMediaStreamSource(pc.stream);
+    } catch {
+        if (pc.ctx) pc.ctx.close();
+        pc.ctx = new AudioContext();
+        src = pc.ctx.createMediaStreamSource(pc.stream);
+    }
+    await pc.ctx.resume();
+    const ratio = pc.ctx.sampleRate / 16000;
+    let pos = 0; // дробная позиция следующего отсчета 16 кГц во входном буфере
+    pc.proc = pc.ctx.createScriptProcessor(ratio === 1 ? 1024 : 4096, 1, 1);
+    pc.proc.onaudioprocess = e => {
+        const x = e.inputBuffer.getChannelData(0);
+        let out;
+        if (ratio === 1) {
+            out = new Int16Array(x.length);
+            for (let i = 0; i < x.length; i++) out[i] = Math.max(-32768, Math.min(32767, x[i] * 32768));
+        } else {
+            // Среднее по окну ratio - простой ФНЧ перед прореживанием
+            const vals = [];
+            const w = Math.max(1, Math.round(ratio));
+            for (; pos + w <= x.length; pos += ratio) {
+                const i0 = Math.floor(pos);
+                let acc = 0;
+                for (let k = 0; k < w; k++) acc += x[i0 + k];
+                vals.push(Math.max(-32768, Math.min(32767, acc / w * 32768)));
+            }
+            pos -= x.length;
+            out = Int16Array.from(vals);
+        }
+        if (out.length) pcLevel(out);
+        if (pc.onPcm && out.length) pc.onPcm(out);
+    };
+    src.connect(pc.proc);
+    pc.proc.connect(pc.ctx.destination); // ScriptProcessor работает, только пока подключен (выход - тишина)
+}
+
+// Индикатор уровня: видно, что звук с микрофона идет, даже пока сервер молчит
+let pcLevelPeak = 0, pcLevelAt = 0;
+function pcLevel(pcm) {
+    let e = 0;
+    for (let i = 0; i < pcm.length; i++) e += pcm[i] * pcm[i];
+    pcLevelPeak = Math.max(pcLevelPeak, Math.sqrt(e / pcm.length));
+    const now = performance.now();
+    if (now - pcLevelAt < 150) return;
+    pcLevelAt = now;
+    // Шкала в дБ: 30 (тишина) ... 10000 (громкая речь вблизи)
+    const bars = Math.max(0, Math.min(10, Math.round((20 * Math.log10(Math.max(pcLevelPeak, 1)) - 30) / 5)));
+    $('dlgLevel').textContent = `🎙 ${'▮'.repeat(bars)}${'▯'.repeat(10 - bars)} ${Math.round(pcLevelPeak)}`;
+    pcLevelPeak = 0;
+}
+
+function pcMicClose() {
+    pc.onPcm = null;
+    $('dlgLevel').textContent = '';
+    if (pc.proc) { pc.proc.disconnect(); pc.proc.onaudioprocess = null; pc.proc = null; }
+    if (pc.stream) { pc.stream.getTracks().forEach(t => t.stop()); pc.stream = null; }
+    if (pc.ctx) { pc.ctx.close(); pc.ctx = null; }
+}
+
+// Фон до приветствия - как measureNoise() в прошивке: 20-й процентиль RMS кадров по 20 мс,
+// первые 200 мс пропускаются. Подсказка серверу, если гость заговорит сразу после приветствия
+function pcMeasureNoise() {
+    return new Promise(resolve => {
+        const rms = [];
+        let frame = new Int16Array(320), have = 0, skip = 10;
+        const finish = () => {
+            pc.onPcm = null;
+            clearTimeout(timer);
+            if (rms.length < 10) return resolve(0);
+            rms.sort((a, b) => a - b);
+            resolve(rms[Math.floor(rms.length / 5)]);
+        };
+        const timer = setTimeout(finish, 2000);
+        pc.onPcm = pcm => {
+            for (let i = 0; i < pcm.length; i++) {
+                frame[have++] = pcm[i];
+                if (have < 320) continue;
+                have = 0;
+                if (skip > 0) { skip--; continue; }
+                let e = 0;
+                for (let k = 0; k < 320; k++) e += frame[k] * frame[k];
+                rms.push(Math.sqrt(e / 320));
+                if (rms.length >= 30 || pc.stop) return finish();
+            }
+        };
+    });
+}
+
+// Текст -> /device/tts -> динамик компьютера. Ответ сервера - WAV, его декодирует сам браузер
+async function pcSay(cfg, text, lang, truncated, llmS) {
+    pcSetState('speaking');
+    const t0 = performance.now();
+    let res;
+    try {
+        res = await fetch(cfg.server + '/device/tts', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text, lang, truncated }), signal: AbortSignal.timeout(30000)
+        });
+    } catch (e) { throw new Error(`TTS: сервер ${cfg.server} недоступен (${e.message})`); }
+    if (!res.ok) throw new Error(`TTS HTTP ${res.status}: ${(await res.text()).slice(0, 160)}`);
+    const wav = await res.arrayBuffer();
+    const meta = {};
+    if (llmS) meta.llm_s = +llmS.toFixed(2);
+    meta.tts_s = +(parseFloat(res.headers.get('X-TTS-Seconds')) || (performance.now() - t0) / 1000).toFixed(2);
+    pcStopped();
+    const buf = await pc.ctx.decodeAudioData(wav);
+    meta.audio_s = +buf.duration.toFixed(2);
+    pcAddLog('assistant', text, meta);
+    await new Promise(resolve => {
+        const node = pc.ctx.createBufferSource();
+        node.buffer = buf;
+        node.connect(pc.ctx.destination);
+        node.onended = () => { pc.player = null; resolve(); };
+        pc.player = node;
+        node.start();
+    });
+    pcStopped();
+    await new Promise(r => setTimeout(r, 300)); // эхо комнаты затихает до включения микрофона
+    pcStopped();
+}
+
+// Микрофон -> WS /device/stt-ws. Сервер отвечает JSON, как только фраза закончилась
+function pcListen(cfg, noise, lang, waitSec) {
+    pcSetState('listening');
+    return new Promise((resolve, reject) => {
+        const q = `no_speech_sec=${waitSec}&max_sec=${cfg.phraseSec}` +
+                  (noise > 0 ? `&noise=${Math.round(noise)}` : '') + (lang ? `&lang=${lang}` : '');
+        let ws;
+        try { ws = new WebSocket(cfg.server.replace(/^http/, 'ws') + '/device/stt-ws?' + q); }
+        catch (e) { return reject(new Error('STT: неверный адрес сервера ' + cfg.server)); }
+        ws.binaryType = 'arraybuffer';
+        pc.ws = ws;
+        let sent = 0, done = false;
+        const limit = setTimeout(() => { // страховка: сервер сам ограничивает ожидание и длину фразы
+            pc.onPcm = null;
+            if (ws.readyState === WebSocket.OPEN) ws.send('end');
+        }, (waitSec + cfg.phraseSec + 5) * 1000);
+        ws.onopen = () => {
+            pc.onPcm = pcm => {
+                if (ws.readyState !== WebSocket.OPEN) return;
+                ws.send(pcm);
+                sent += pcm.length * 2;
+            };
+        };
+        ws.onmessage = ev => {
+            done = true;
+            pc.onPcm = null;
+            clearTimeout(limit);
+            ws.close();
+            try { resolve({ ...JSON.parse(ev.data), sent_s: +(sent / 32000).toFixed(1) }); }
+            catch { reject(new Error('STT: ответ не JSON: ' + String(ev.data).slice(0, 160))); }
+        };
+        ws.onclose = ev => {
+            pc.onPcm = null;
+            clearTimeout(limit);
+            pc.ws = null;
+            if (!done) reject(new Error(pc.stop ? 'stopped' : `STT: соединение с ${cfg.server} закрыто (код ${ev.code})`));
+        };
+    });
+}
+
+function pcSttMeta(r) {
+    const m = { reason: r.reason, speech_s: r.speech_s, stt_s: r.stt_s ?? 0, noise_rms: Math.round(r.noise_rms || 0),
+                peak_rms: Math.round(r.peak_rms || 0), sent_s: r.sent_s };
+    if (r.lang) m.lang = r.lang;
+    if (r.heard_as) m.heard_as = r.heard_as;
+    return m;
+}
+
+function pcLangHint(lang) {
+    return { ru: ' Гость говорит на русском языке, отвечай на русском.',
+             en: ' Гость говорит на английском языке, отвечай на английском.',
+             he: ' Гость говорит на иврите, отвечай на иврите.' }[lang]
+        || ' Отвечай на языке гостя, если это русский, английский или иврит, иначе по-русски.';
+}
+
+function pcPruneHistory(cfg) {
+    const minMs = Date.now() - cfg.historyMin * 60000;
+    pc.history = pc.history.filter(h => h.ms >= minMs).slice(-PC_HISTORY_MAX);
+}
+
+// Тот же запрос к Ollama /api/chat, что собирает прошивка
+async function pcAskLlm(cfg, text, lang) {
+    pcSetState('thinking');
+    pcPruneHistory(cfg);
+    const body = {
+        model: cfg.model, stream: false, think: false, keep_alive: '60m',
+        options: { num_predict: cfg.maxTokens, temperature: cfg.temperature, num_ctx: cfg.ctx },
+        messages: [{ role: 'system', content: cfg.prompt + pcLangHint(lang) },
+                   ...pc.history.map(h => ({ role: h.role, content: h.content })),
+                   { role: 'user', content: text }]
+    };
+    const t0 = performance.now();
+    let res;
+    try {
+        res = await fetch(cfg.llmUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify(body), signal: AbortSignal.timeout(65000) });
+    } catch (e) { throw new Error(`LLM: ${cfg.llmUrl} недоступен (${e.message})`); }
+    const raw = await res.text();
+    if (!res.ok) throw new Error(`LLM HTTP ${res.status}: ${raw.slice(0, 160)}`);
+    let d;
+    try { d = JSON.parse(raw); } catch { throw new Error('LLM: ответ не JSON: ' + raw.slice(0, 160)); }
+    const reply = (d.message?.content || '').trim();
+    if (!reply) throw new Error('LLM: нет ответа в ' + raw.slice(0, 160));
+    const now = Date.now();
+    pc.history.push({ role: 'user', content: text, ms: now }, { role: 'assistant', content: reply, ms: now });
+    pcPruneHistory(cfg);
+    return { text: reply, truncated: d.done_reason === 'length', seconds: (performance.now() - t0) / 1000 };
+}
+
+async function pcStart() {
+    if (pc.running) return;
+    const cfg = pcConfig();
+    if (!/^https?:\/\/[^/]+/.test(cfg.server)) {
+        $('dlgSettings').open = true;
+        pc.error = 'укажите сервер STT/TTS в настройках диалога (например, http://192.168.0.195:8000)';
+        pcAddLog('error', pc.error);
+        return;
+    }
+    localStorage.setItem('dlgServer', cfg.server);
+    if (!$('dlg_server').value.trim()) $('dlg_server').value = cfg.server;
+    Object.assign(pc, { running: true, stop: false, error: '', endReason: '', turn: 0 });
+    pc.session++;
+    pcAddLog('system', `Разговор #${pc.session} начат (компьютер)`);
+    let reason = '';
+    try {
+        pcSetState('greeting');
+        await pcMicOpen();
+        try { pc.wake = await navigator.wakeLock?.request('screen'); } catch { /* не важно */ }
+        let noise = await pcMeasureNoise();
+        pcStopped();
+        pcAddLog('system', 'Фон микрофона: ' + Math.round(noise));
+        let lang = 'ru'; // язык приветствия, дальше - язык последней реплики гостя
+        await pcSay(cfg, cfg.greeting, 'ru', false, 0);
+        while (!reason) {
+            // Шум, отброшенный сервером ("не разобрал"), не прерывает ожидание
+            const waitStart = performance.now();
+            let r = null, got = false;
+            while (true) {
+                const left = cfg.noSpeechSec - Math.floor((performance.now() - waitStart) / 1000);
+                if (left < 1) break;
+                r = await pcListen(cfg, noise, lang, left);
+                pcStopped();
+                if (r.noise_rms > 0) noise = r.noise_rms;
+                if (r.text) { got = true; break; }
+                if (r.reason !== 'filtered') break;
+                pcAddLog('vad', 'Не разобрал: ' + (r.heard || ''), pcSttMeta(r));
+            }
+            if (!got) {
+                pcAddLog('vad', `Гость не ответил за ${cfg.noSpeechSec} с`, r ? pcSttMeta(r) : {});
+                reason = 'no_speech';
+                break;
+            }
+            if (r.lang) lang = r.lang;
+            pcAddLog('guest', r.text, pcSttMeta(r));
+            const a = await pcAskLlm(cfg, r.text, r.lang);
+            pcStopped();
+            await pcSay(cfg, a.text, r.lang, a.truncated, a.seconds);
+            if (++pc.turn >= cfg.maxTurns) reason = 'max_turns';
+        }
+    } catch (e) {
+        if (e.message === 'stopped' || pc.stop) reason = 'stopped';
+        else {
+            reason = 'error';
+            pc.error = e.message;
+            pcAddLog('error', e.message);
+        }
+    }
+    pcMicClose();
+    if (pc.wake) { pc.wake.release().catch(() => {}); pc.wake = null; }
+    pc.running = false;
+    pc.endReason = reason;
+    pcAddLog('system', `Разговор #${pc.session} завершен: ${reason}`);
+    pcSetState('idle');
+}
+
+function pcStop() {
+    if (!pc.running) return;
+    pc.stop = true;
+    pc.onPcm = null;
+    if (pc.player) { try { pc.player.stop(); } catch { /* уже закончил */ } }
+    if (pc.ws) pc.ws.close();
+}
+
 // ---------------------------------------------------------------- старт
 window.addEventListener('load', () => {
+    dialogSetMode(localStorage.getItem('dlgMode') || 'esp32');
     const h = location.hostname;
     if (h && h !== 'localhost' && h !== '127.0.0.1') $('espHost').value = location.host;
     setupAudioControls('micAudioPlayerCtl');

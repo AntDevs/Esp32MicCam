@@ -1,0 +1,425 @@
+# -*- coding: utf-8 -*-
+"""
+Корпус дверного модуля: XIAO ESP32S3 Sense (камера + микрофон, с радиатором),
+радар HLK-LD2410C, динамик 3070 (69.6 x 30.9 x 16.3) и усилитель NS4168 (39 x 22).
+
+Запуск:
+  GUI:      Макросы -> Макросы... -> DoorCamEnclosure.FCMacro -> Выполнить
+  консоль:  flatpak run --command=freecadcmd org.freecad.FreeCAD DoorCamEnclosure.FCMacro
+Результат (рядом с макросом):
+  DoorCamEnclosure.FCStd   - модель: корпус, крышка и модели компонентов для проверки
+  stl/Shell.stl            - корпус, печатать лицевой стороной на стол, без поддержек
+  stl/Lid.stl              - задняя крышка, печатать наружной стороной на стол
+  DoorCamEnclosure.step    - сборка для других CAD
+
+Оси: X - вправо (если смотреть на лицо), Y - вглубь (лицевая стенка внутри при y=0,
+крышка снаружи при y=DEPTH+LID_T), Z - вверх (внутреннее дно при z=0).
+
+Все размеры в мм. Значения с пометкой (!) - оценки по фото: измерьте штангенциркулем
+и поправьте перед печатью, затем запустите макрос снова.
+"""
+import os, math
+import FreeCAD as App
+import Part
+from FreeCAD import Vector as V
+
+# =============================================================================
+# ПАРАМЕТРЫ
+# =============================================================================
+# --- корпус
+IN_W     = 34.0   # внутренняя ширина (динамик 30.9 + зазоры)
+IN_D     = 36.0   # внутренняя глубина: от лицевой стенки до крышки (ограничивают дюпоны на XIAO)
+IN_H     = 125.0  # внутренняя высота
+WALL     = 2.4    # боковые стенки, дно, верх
+FRONT_T  = 2.4    # лицевая стенка
+LID_T    = 3.0    # задняя крышка
+R_OUT    = 6.0    # скругление углов корпуса (вид спереди)
+R_FRONT  = 1.2    # скругление кромки лицевой стороны
+LID_GAP  = 0.25   # зазор крышки в проеме
+BOSS_R   = 3.5    # стойки под винты крышки
+PILOT_D  = 2.6    # отверстие под саморез M3 в стойке
+SCREW_D  = 3.4    # отверстие в крышке под M3
+CSK_D    = 6.4    # зенковка под потайную головку M3
+
+# --- XIAO ESP32S3 Sense (USB-C вниз, камера смотрит в лицевую стенку)
+X_W        = 17.8   # ширина платы
+X_L        = 21.0   # длина платы (вдоль USB)
+X_X        = 0.0    # центр платы по X
+USB_GAP    = 0.3    # зазор от торца USB-C до внутренней поверхности дна
+USB_OUT    = 1.0    # (!) насколько USB-C выступает за край платы
+LENS_Y     = 0.3    # зазор от передней кромки объектива до лицевой стенки
+SENSE_H    = 15.0   # от передней кромки объектива до верха экрана ESP32 (Seeed: 21x17.8x15)
+SHIELD_H   = 2.6    # (!) высота экрана модуля над платой
+PCB_T      = 1.0    # толщина основной платы
+HEATSINK_H = 11.0   # (!) высота радиатора над экраном
+DUPONT_H   = 16.5   # (!) штыри + корпус Dupont над платой (2.5 + 14)
+CAM_DX     = 0.0    # (!) центр объектива от центра платы по X (если смотреть спереди)
+CAM_DZ     = 11.5   # (!) центр объектива от торца платы со стороны USB, вверх
+LENS_HOLE  = 9.0    # отверстие под объектив (внутри)
+LENS_CONE  = 14.0   # раскрыв конуса снаружи (угол обзора ~66-70 град)
+MIC_DX     = 5.4    # (!) микрофон MSM261 от центра платы по X (по DXF Seeed, вид спереди)
+MIC_DZ     = 13.0   # (!) микрофон от торца платы со стороны USB
+MIC_HOLE   = 1.2    # три отверстия микрофона
+USB_HOLE_W = 13.0   # (!) окно под литой корпус штекера USB-C (ширина)
+USB_HOLE_H = 8.0    # (!) и высота окна; померяйте свой кабель
+
+# --- радар HLK-LD2410C (антенной к лицевой стенке, штыри сверху)
+R_W      = 22.0
+R_H      = 16.0
+R_PCB    = 1.2     # (!) толщина платы радара
+R_Z0     = 28.0    # нижний край платы радара
+R_PAD    = 1.4     # утолщение стенки над радаром: 2.4 + 1.4 = 3.8 мм ~ λ/2 в PLA (εr≈2.7)
+R_AIR    = 6.2     # от антенны до внутренней поверхности (λ/2 в воздухе на 24 ГГц, даташит)
+R_PINS_Z = 1.6     # (!) ряд штырей от верхнего края платы
+
+# --- динамик 3070
+S_L      = 69.6
+S_W      = 30.9
+S_D      = 16.3
+S_Z0     = 47.0    # нижний край динамика
+S_GAP    = 5.0     # (!) зазор фланец-стенка: на фланце стоит разъем PH2.0 высотой ~4.5
+S_BODY_W = 27.0    # (!) ширина коробки динамика за фланцем
+S_CONE_A = 23.0    # (!) полуоси диффузора: вдоль Z
+S_CONE_B = 10.5    #     и вдоль X
+GRILLE_D = 2.0     # отверстия решетки
+GRILLE_P = 3.2     # шаг решетки
+
+# --- усилитель NS4168 (на крышке, за динамиком)
+A_L      = 39.0
+A_W      = 22.0
+A_H      = 10.0    # высота с разъемами
+A_ZC     = 80.0    # центр платы по Z
+A_STAND  = 2.0     # стойки под платой
+A_HOLE_Z = 15.0    # отверстия LEGO: от края с разъемом I2S
+A_HOLE_X = 8.0     # и +-8 мм от оси платы
+A_PEG_D  = 4.7     # штырь под отверстие 4.8 (посадка с натягом/на клей)
+
+# --- крепление на стену (крышка): два "ключевых" паза под винт с головкой до 8 мм
+KEY_Z    = (36.0, 106.0)
+KEY_HEAD = 8.5
+KEY_SLOT = 4.2
+
+# --- вентиляция (радиатор XIAO)
+VENT_W   = 1.6
+VENT_N   = 4
+
+# =============================================================================
+# производные величины
+# =============================================================================
+W  = IN_W + 2 * WALL
+YB = IN_D + LID_T                  # задняя плоскость
+X_Z0 = USB_GAP + USB_OUT           # нижний край платы XIAO
+X_Z1 = X_Z0 + X_L
+PCB_Y1 = LENS_Y + SENSE_H - SHIELD_H   # задняя (компонентная) сторона основной платы
+PCB_Y0 = PCB_Y1 - PCB_T
+SHIELD_Y = PCB_Y1 + SHIELD_H
+HEAT_Y = SHIELD_Y + HEATSINK_H
+USB_Y  = PCB_Y1 + 1.65             # ось USB-C
+CAM_X  = X_X + CAM_DX
+CAM_Z  = X_Z0 + CAM_DZ
+R_Z1   = R_Z0 + R_H
+R_Y0   = R_PAD + R_AIR             # лицо платы радара (антенны)
+R_Y1   = R_Y0 + R_PCB
+S_Z1   = S_Z0 + S_L
+S_ZC   = (S_Z0 + S_Z1) / 2
+S_BACK = S_GAP + S_D
+A_Z0   = A_ZC - A_L / 2
+A_PCB_Y1 = IN_D - A_STAND
+A_PCB_Y0 = A_PCB_Y1 - 1.6
+BOSS_X = IN_W / 2 - BOSS_R + 0.3
+BOSS_ZS = (BOSS_R - 0.3, IN_H - BOSS_R + 0.3)
+
+
+# =============================================================================
+# примитивы
+# =============================================================================
+def box(x0, x1, y0, y1, z0, z1):
+    x0, x1 = sorted((x0, x1)); y0, y1 = sorted((y0, y1)); z0, z1 = sorted((z0, z1))
+    return Part.makeBox(x1 - x0, y1 - y0, z1 - z0, V(x0, y0, z0))
+
+def cyl_y(x, z, r, y0, y1):
+    return Part.makeCylinder(r, y1 - y0, V(x, y0, z), V(0, 1, 0))
+
+def cyl_z(x, y, r, z0, z1):
+    return Part.makeCylinder(r, z1 - z0, V(x, y, z0), V(0, 0, 1))
+
+def cone_y(x, z, r0, r1, y0, y1):
+    return Part.makeCone(r0, r1, y1 - y0, V(x, y0, z), V(0, 1, 0))
+
+def ellipse_y(xc, zc, a_z, b_x, y0, y1):
+    """Эллиптический цилиндр вдоль Y, большая полуось вдоль Z."""
+    e = Part.Ellipse(V(0, 0, 0), max(a_z, b_x), min(a_z, b_x))
+    f = Part.Face(Part.Wire(e.toShape()))
+    s = f.extrude(V(0, 0, y1 - y0))
+    if a_z >= b_x:
+        s.rotate(V(0, 0, 0), V(0, 0, 1), 90)       # большая ось -> Y
+    s.rotate(V(0, 0, 0), V(1, 0, 0), -90)          # экструзия Z -> Y, ось Y -> -Z
+    s.translate(V(xc, y0, zc))
+    return s
+
+def prism_z(pts_xy, z0, z1):
+    """Призма по многоугольнику в плоскости XY, вдоль Z."""
+    w = Part.makePolygon([V(x, y, z0) for x, y in pts_xy] + [V(pts_xy[0][0], pts_xy[0][1], z0)])
+    return Part.Face(w).extrude(V(0, 0, z1 - z0))
+
+def rounded_rect_z(xc, yc, w, h, z0, z1, r=2.0):
+    """Прямоугольник w x h со скругленными углами радиуса r, вдоль Z."""
+    r = min(r, w / 2 - 0.01, h / 2 - 0.01)
+    s = [box(xc - w / 2 + r, xc + w / 2 - r, yc - h / 2, yc + h / 2, z0, z1),
+         box(xc - w / 2, xc + w / 2, yc - h / 2 + r, yc + h / 2 - r, z0, z1)]
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            s.append(cyl_z(xc + sx * (w / 2 - r), yc + sy * (h / 2 - r), r, z0, z1))
+    return union(s)
+
+def fillet_y_edges(shape, r):
+    edges = [e for e in shape.Edges
+             if isinstance(e.Curve, Part.Line) and abs(abs(e.Curve.Direction.y) - 1) < 1e-6]
+    return shape.makeFillet(r, edges)
+
+def union(shapes):
+    s = shapes[0]
+    if len(shapes) > 1:
+        s = s.fuse(shapes[1:])
+    return s.removeSplitter()
+
+
+# =============================================================================
+# КОРПУС
+# =============================================================================
+def make_shell():
+    outer = fillet_y_edges(box(-W / 2, W / 2, -FRONT_T, YB, -WALL, IN_H + WALL), R_OUT)
+    try:
+        front_edges = [e for e in outer.Edges
+                       if all(abs(v.Point.y + FRONT_T) < 1e-6 for v in e.Vertexes)]
+        outer = outer.makeFillet(R_FRONT, front_edges)
+    except Exception as ex:
+        App.Console.PrintWarning("Скругление лица пропущено: %s\n" % ex)
+    inner = fillet_y_edges(box(-IN_W / 2, IN_W / 2, 0, YB + 1, 0, IN_H), R_OUT - WALL)
+    shell = outer.cut(inner)
+
+    add = []
+    # стойки под винты крышки (в углах, на всю глубину)
+    for bz in BOSS_ZS:
+        for sx in (-1, 1):
+            add.append(cyl_y(sx * BOSS_X, bz, BOSS_R, 0, IN_D))
+
+    # --- XIAO: упор сверху против усилия штекера USB (контакт по основной плате и экрану,
+    #     спереди свободно - там шлейф камеры огибает торец платы)
+    hw = X_W / 2
+    sz0, sz1 = X_Z1 + 0.2, X_Z1 + 2.8
+    add.append(box(X_X - hw + 0.3, X_X + hw - 0.3, PCB_Y0 - 1.0, SHIELD_Y, sz0, sz1))
+    for sx in (-1, 1):   # опоры упора от лицевой стенки, по краям (шлейф по центру)
+        add.append(box(X_X + sx * (hw - 0.3), X_X + sx * (hw - 2.6), 0, PCB_Y0 - 1.0, sz0, sz1))
+    # боковые направляющие по краям платы расширения (перед штырями разъемов)
+    for sx in (-1, 1):
+        x0 = X_X + sx * (hw + 0.2)
+        add.append(box(x0, x0 + sx * 1.4, 0, PCB_Y0 - 0.3,
+                       X_Z0 + 4, X_Z1 - 4))
+
+    # --- радар: утолщение стенки (радиопрозрачное окно), угловые упоры, защелки по бокам
+    rh = R_W / 2
+    add.append(box(-rh - 2, rh + 2, 0, R_PAD, R_Z0 - 2, R_Z1 + 2))
+    for sx in (-1, 1):
+        for zz in (R_Z0, R_Z1 - 2.0):
+            add.append(box(sx * (rh - 2.0), sx * (rh - 0.1), R_PAD, R_Y0, zz, zz + 2.0)
+                       if sx > 0 else box(sx * (rh - 0.1), sx * (rh - 2.0), R_PAD, R_Y0, zz, zz + 2.0))
+    lip0 = R_Y1 + 0.15
+    for sx in (-1, 1):
+        g0, g1 = rh + 0.25, rh + 1.45
+        add.append(box(min(sx * g0, sx * g1), max(sx * g0, sx * g1), R_PAD, lip0 + 1.4,
+                       R_Z0 + 2.5, R_Z1 - 2.5))
+        # зуб защелки: скос наружу, плата заходит сзади и защелкивается
+        pts = [(sx * g0, lip0), (sx * (rh - 0.45), lip0), (sx * g0, lip0 + 1.4)]
+        add.append(prism_z(pts if sx > 0 else pts[::-1], R_Z0 + 2.5, R_Z1 - 2.5))
+
+    # --- динамик: овальный уплотнитель вокруг диффузора, боковые ребра, упоры по торцам
+    ring = ellipse_y(0, S_ZC, S_CONE_A + 1.6, S_CONE_B + 1.6, 0, S_GAP).cut(
+        ellipse_y(0, S_ZC, S_CONE_A, S_CONE_B, -1, S_GAP + 1))
+    add.append(ring)
+    for sx in (-1, 1):
+        for z0 in (S_Z0 + 6, S_Z1 - 18):
+            x0 = sx * (S_W / 2 + 0.3)
+            add.append(box(min(x0, sx * IN_W / 2), max(x0, sx * IN_W / 2), 0, S_GAP + 6, z0, z0 + 12))
+    add.append(box(-6, 6, 0, S_GAP + 6, S_Z0 - 1.9, S_Z0 - 0.3))
+    add.append(box(-6, 6, 0, S_GAP + 6, S_Z1 + 0.3, S_Z1 + 1.9))
+
+    shell = shell.fuse(add)
+
+    cut = []
+    # объектив: цилиндр + конус наружу
+    cut.append(cone_y(CAM_X, CAM_Z, LENS_CONE / 2, LENS_HOLE / 2, -FRONT_T - 0.01, 0.01))
+    # микрофон
+    for dz in (-1.6, 0, 1.6):
+        cut.append(cyl_y(X_X + MIC_DX, X_Z0 + MIC_DZ + dz, MIC_HOLE / 2, -FRONT_T - 1, 0.5))
+    # решетка динамика: шестиугольная сетка внутри овала диффузора
+    a, b = S_CONE_A - 1.2, S_CONE_B - 1.2
+    row = 0
+    z = -a
+    while z <= a + 1e-6:
+        off = (GRILLE_P / 2) if row % 2 else 0.0
+        x = -b + off
+        while x <= b + 1e-6:
+            if (z / a) ** 2 + (x / b) ** 2 <= 1.0:
+                cut.append(cyl_y(x, S_ZC + z, GRILLE_D / 2, -FRONT_T - 1, 0.5))
+            x += GRILLE_P
+        z += GRILLE_P * math.sqrt(3) / 2
+        row += 1
+    # окно USB-C в дне
+    cut.append(rounded_rect_z(X_X, USB_Y, USB_HOLE_W, USB_HOLE_H, -WALL - 1, 0.5))
+    # вентиляция по бокам у радиатора: щели вдоль Y
+    for sx in (-1, 1):
+        for i in range(VENT_N):
+            zc = X_Z0 + 4 + i * (X_L - 8) / max(VENT_N - 1, 1)
+            cut.append(box(sx * (IN_W / 2 - 0.5), sx * (W / 2 + 0.5), SHIELD_Y, IN_D - 3,
+                           zc - VENT_W / 2, zc + VENT_W / 2) if sx > 0 else
+                       box(sx * (W / 2 + 0.5), sx * (IN_W / 2 - 0.5), SHIELD_Y, IN_D - 3,
+                           zc - VENT_W / 2, zc + VENT_W / 2))
+    # отверстия под саморезы крышки
+    for bz in BOSS_ZS:
+        for sx in (-1, 1):
+            cut.append(cyl_y(sx * BOSS_X, bz, PILOT_D / 2, IN_D - 12, YB + 1))
+    shell = shell.cut(cut)
+    return shell.removeSplitter()
+
+
+# =============================================================================
+# КРЫШКА (задняя стенка, крепится к двери/стене за два "ключевых" паза)
+# =============================================================================
+def make_lid():
+    g = LID_GAP
+    lid = fillet_y_edges(box(-IN_W / 2 + g, IN_W / 2 - g, IN_D, YB, g, IN_H - g), R_OUT - WALL - g)
+    add = []
+    # прижим XIAO к лицевой стенке (через радиатор; подложите тонкий поролон)
+    xc = (X_Z0 + X_Z1) / 2
+    add.append(box(X_X - 3, X_X + 3, HEAT_Y + 0.5, IN_D + 0.01, xc - 3, xc + 3))
+    # прижимы динамика
+    for sx in (-1, 1):
+        for zz in (S_Z0 + 7, S_Z1 - 7):
+            add.append(box(sx * 9.5, sx * 13.5, S_BACK + 0.3, IN_D + 0.01, zz - 3, zz + 3)
+                       if sx > 0 else box(sx * 13.5, sx * 9.5, S_BACK + 0.3, IN_D + 0.01, zz - 3, zz + 3))
+    # стойки и штыри усилителя (отверстия LEGO 4.8 мм)
+    for sx in (-1, 1):
+        hz = A_Z0 + A_HOLE_Z
+        add.append(cyl_y(sx * A_HOLE_X, hz, 3.5, A_PCB_Y1, IN_D + 0.01))
+        add.append(cyl_y(sx * A_HOLE_X, hz, A_PEG_D / 2, A_PCB_Y0 - 1.0, A_PCB_Y1 + 0.01))
+    # карманы "ключевых" пазов изнутри
+    for kz in KEY_Z:
+        add.append(box(-6, 6, IN_D - 4.3, IN_D + 0.01, kz - 6, kz + 9 + 4))
+    lid = lid.fuse(add)
+
+    cut = []
+    for bz in BOSS_ZS:
+        for sx in (-1, 1):
+            cut.append(cyl_y(sx * BOSS_X, bz, SCREW_D / 2, IN_D - 1, YB + 1))
+            cut.append(cone_y(sx * BOSS_X, bz, SCREW_D / 2, CSK_D / 2, YB - (CSK_D - SCREW_D) / 2, YB + 0.01))
+    for kz in KEY_Z:
+        cut.append(cyl_y(0, kz, KEY_HEAD / 2, IN_D - 3.0, YB + 1))                     # вход головки
+        cut.append(box(-KEY_SLOT / 2, KEY_SLOT / 2, IN_D - 1, YB + 1, kz, kz + 9))         # паз под шейку
+        cut.append(cyl_y(0, kz + 9, KEY_SLOT / 2, IN_D - 1, YB + 1))
+        cut.append(box(-KEY_HEAD / 2 - 0.3, KEY_HEAD / 2 + 0.3, IN_D - 3.0, IN_D, kz - 4.5, kz + 9 + 2.5))  # карман головки
+    lid = lid.cut(cut)
+    return lid.removeSplitter()
+
+
+# =============================================================================
+# МОДЕЛИ КОМПОНЕНТОВ (только для проверки, не печатаются)
+# =============================================================================
+def make_components():
+    c = {}
+    hw = X_W / 2
+    # XIAO ESP32S3 Sense
+    x = [box(X_X - hw, X_X + hw, PCB_Y0, PCB_Y1, X_Z0, X_Z1),                        # основная плата
+         box(X_X - 7.5, X_X + 7.5, PCB_Y1, SHIELD_Y, X_Z0 + 5, X_Z1 - 1),            # экран модуля
+         box(X_X - 7.5, X_X + 7.5, SHIELD_Y, HEAT_Y, X_Z0 + 5, X_Z1 - 1),            # радиатор
+         box(X_X - 4.47, X_X + 4.47, PCB_Y1, PCB_Y1 + 3.3, X_Z0 - USB_OUT, X_Z0 + 6.3),  # USB-C
+         box(X_X - hw, X_X + hw, LENS_Y + 6.0, LENS_Y + 7.2, X_Z0 + 2, X_Z1),         # плата расширения
+         box(CAM_X - 4.25, CAM_X + 4.25, LENS_Y + 3.0, LENS_Y + 6.0, CAM_Z - 4.25, CAM_Z + 4.25),  # камера
+         cyl_y(CAM_X, CAM_Z, 3.5, LENS_Y, LENS_Y + 3.0)]                               # объектив
+    for sx in (-1, 1):   # штыревые разъемы + корпуса Dupont
+        px = X_X + sx * (hw - 0.9)
+        x.append(box(px - 1.27, px + 1.27, PCB_Y1, PCB_Y1 + DUPONT_H,
+                     (X_Z0 + X_Z1) / 2 - 8.9, (X_Z0 + X_Z1) / 2 + 8.9))
+    c['XIAO_ESP32S3_Sense'] = union(x)
+    c['USB_C_plug'] = union([box(X_X - 6.1, X_X + 6.1, USB_Y - 3.25, USB_Y + 3.25, -30, X_Z0 - USB_OUT - 0.05)])
+    # радар
+    rh = R_W / 2
+    c['HLK_LD2410C'] = union([
+        box(-rh, rh, R_Y0, R_Y1, R_Z0, R_Z1),
+        box(-rh + 1, rh - 1, R_Y1, R_Y1 + 1.8, R_Z0 + 1, R_Z1 - 4),
+        box(-6.35, 6.35, R_Y1, R_Y1 + 2.5 + 14.0, R_Z1 - R_PINS_Z - 1.27, R_Z1 - R_PINS_Z + 1.27)])
+    # динамик
+    c['Speaker_3070'] = union([
+        box(-S_W / 2, S_W / 2, S_GAP, S_GAP + 2.0, S_Z0, S_Z1),
+        box(-S_BODY_W / 2, S_BODY_W / 2, S_GAP + 2.0, S_BACK, S_Z0 + 4, S_Z1 - 4),
+        box(6, 12, S_GAP - 4.5, S_GAP, S_Z0 + 2, S_Z0 + 8)])   # (!) разъем PH2.0 на фланце
+    # усилитель
+    c['NS4168_amp'] = union([
+        box(-A_W / 2, A_W / 2, A_PCB_Y0, A_PCB_Y1, A_Z0, A_Z0 + A_L),
+        box(-7.5, 7.5, A_PCB_Y1 - A_H, A_PCB_Y0, A_Z0, A_Z0 + 6),              # PH2.0 5pin (I2S)
+        box(-4, A_W / 2, A_PCB_Y1 - A_H, A_PCB_Y0, A_Z0 + A_L - 9, A_Z0 + A_L)])  # клеммник + PH2.0 2pin
+    # отверстия LEGO в усилителе
+    for sx in (-1, 1):
+        c['NS4168_amp'] = c['NS4168_amp'].cut(cyl_y(sx * A_HOLE_X, A_Z0 + A_HOLE_Z, 2.4, A_PCB_Y0 - 1, A_PCB_Y1 + 1))
+    return c
+
+
+# =============================================================================
+def main():
+    here = os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else os.getcwd()
+    shell = make_shell()
+    lid = make_lid()
+    comps = make_components()
+
+    name = 'DoorCamEnclosure'
+    if name in App.listDocuments():
+        App.closeDocument(name)
+    doc = App.newDocument(name)
+    o_shell = doc.addObject('Part::Feature', 'Shell'); o_shell.Shape = shell
+    o_lid = doc.addObject('Part::Feature', 'Lid'); o_lid.Shape = lid
+    grp = doc.addObject('App::DocumentObjectGroup', 'Components')
+    objs = {}
+    for k, s in comps.items():
+        o = doc.addObject('Part::Feature', k); o.Shape = s; grp.addObject(o); objs[k] = o
+    doc.recompute()
+
+    # проверка пересечений: компоненты не должны врезаться в корпус и крышку
+    App.Console.PrintMessage("Проверка пересечений (мм^3):\n")
+    for k, s in comps.items():
+        for pn, ps in (('Shell', shell), ('Lid', lid)):
+            v = s.common(ps).Volume
+            App.Console.PrintMessage("  %-20s x %-5s %8.2f%s\n" % (k, pn, v, '  <-- !!' if v > 0.05 else ''))
+    for i, (k1, s1) in enumerate(comps.items()):
+        for k2, s2 in list(comps.items())[i + 1:]:
+            v = s1.common(s2).Volume
+            if v > 0.05:
+                App.Console.PrintMessage("  %-20s x %-20s %8.2f  <-- !!\n" % (k1, k2, v))
+    for pn, ps in (('Shell', shell), ('Lid', lid)):
+        if len(ps.Solids) != 1:
+            App.Console.PrintWarning("  %s: %d отдельных тел - какая-то деталь висит в воздухе!\n" % (pn, len(ps.Solids)))
+    bb = shell.optimalBoundingBox()
+    App.Console.PrintMessage("Габарит корпуса: %.1f x %.1f x %.1f мм (Ш x Г x В)\n" % (bb.XLength, bb.YLength, bb.ZLength))
+    App.Console.PrintMessage("Объем: корпус %.1f см3, крышка %.1f см3\n" % (shell.Volume / 1000, lid.Volume / 1000))
+
+    if App.GuiUp:
+        import FreeCADGui as Gui
+        o_shell.ViewObject.ShapeColor = (0.85, 0.85, 0.82); o_shell.ViewObject.Transparency = 55
+        o_lid.ViewObject.ShapeColor = (0.6, 0.6, 0.62)
+        colors = {'XIAO_ESP32S3_Sense': (0.15, 0.15, 0.15), 'USB_C_plug': (0.3, 0.3, 0.3),
+                  'HLK_LD2410C': (0.1, 0.25, 0.7), 'Speaker_3070': (0.2, 0.2, 0.2), 'NS4168_amp': (0.1, 0.1, 0.1)}
+        for k, o in objs.items():
+            o.ViewObject.ShapeColor = colors.get(k, (0.5, 0.5, 0.5))
+        Gui.SendMsgToActiveView('ViewFit')
+
+    os.makedirs(os.path.join(here, 'stl'), exist_ok=True)
+    for o, fn in ((o_shell, 'Shell.stl'), (o_lid, 'Lid.stl')):
+        o.Shape.tessellate(0.05)
+        import Mesh
+        m = Mesh.Mesh(o.Shape.tessellate(0.03))
+        m.write(os.path.join(here, 'stl', fn))
+    Part.export([o_shell, o_lid] + list(objs.values()), os.path.join(here, name + '.step'))
+    doc.saveAs(os.path.join(here, name + '.FCStd'))
+    App.Console.PrintMessage("Сохранено в %s\n" % here)
+
+
+main()
