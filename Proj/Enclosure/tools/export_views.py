@@ -99,6 +99,11 @@ def half(shape, x0=0.0):
     b = Part.makeBox(big, big, big, V(x0 - big, -big / 2, -big / 2))
     return shape.common(b)
 
+def slab(shape, z0, t=0.4):
+    """Тонкий слой под плоскостью z = z0: для сечений без деталей за плоскостью."""
+    big = 1000
+    return shape.common(Part.makeBox(big, big, t, V(-big / 2, -big / 2, z0 - t)))
+
 views = {}
 FRONT = ((0, 1, 0), (0, 0, 1))      # наблюдатель спереди
 LEFT = ((1, 0, 0), (0, 0, 1))       # вид слева (наблюдатель со стороны -X)
@@ -113,7 +118,21 @@ XB = (ns['BAY_X0'] + ns['BOSS_XS'][1] - ns['BOSS_R']) / 2
 sh_b = half(shell, XB)
 views['secB'] = project(sh_b, *SECT)
 views['secB']['hatch'] = section_faces(sh_b, 'x', XB, *SECT)
-views['left'] = project(shell, *LEFT)
+# разрез В-В: левая стенка с креплением усилителя (плоскость - по толщине его платы)
+XV = (ns['A_X0'] + ns['A_X1']) / 2
+sh_v = half(shell, XV)
+views['secV'] = project(sh_v, *SECT)
+views['secV']['hatch'] = section_faces(sh_v, 'x', XV, *SECT)
+# сечения Г-Г (паз усилителя) и Д-Д (крепление динамика): вид сверху, лицо внизу
+TOP = ((0, 0, -1), (0, 1, 0))
+ZG, ZD = ns['A_HZ'], ns['S_Z0'] + ns['S_CL_DZ']
+for key, z0 in (('cutG', ZG), ('cutD', ZD)):
+    s1, s2 = slab(shell, z0), slab(lid, z0)
+    views[key] = project(Part.makeCompound([s1, s2]), *TOP)
+    views[key]['hatch'] = section_faces(s1, 'z', z0, *TOP)
+    views[key]['hatch2'] = section_faces(s2, 'z', z0, *TOP)
+    parts = [slab(s, z0) for s in comps.values()]
+    views[key]['comp'] = project(Part.makeCompound([c for c in parts if c.Volume > 0]), *TOP)['vis']
 views['back'] = project(shell, *BACK)
 views['bottom'] = project(shell, *BOTTOM)
 sh_half = half(shell)
@@ -158,6 +177,7 @@ lbb = lid.optimalBoundingBox()
 params['_lid'] = [lbb.XLength, lbb.YLength, lbb.ZLength]
 params['_grille'] = grille
 params['_XB'] = XB
+params['_XV'], params['_ZG'], params['_ZD'] = XV, ZG, ZD
 params['_vol'] = [shell.Volume, lid.Volume]
 
 json.dump({'views': views, 'params': params}, open(os.path.join(BUILD, 'views.json'), 'w'))

@@ -142,6 +142,8 @@ class View:
                 self.s.poly([self.S(*p) for p in pl], LW_THIN)
         for pl in self.d['vis']:
             self.s.poly([self.S(*p) for p in pl], LW_VIS)
+        for pl in self.d.get('comp', []):
+            self.s.poly([self.S(*p) for p in pl], 0.25)
         for pl in self.d.get('hid', []):
             self.s.poly([self.S(*p) for p in pl], LW_THIN, [1.5, 1])
 
@@ -283,7 +285,8 @@ MICX, MICZ = g['X_X'] + g['MIC_DX'], g['X_Z0'] + g['MIC_DZ']
 XL, XR = g['XL_OUT'], g['XR_OUT']            # наружные плоскости: камера на x = 0, отсек антенны справа
 BX0, BX1 = g['BAY_X0'], g['BAY_X1']
 XB = P['_XB']                                # плоскость разреза Б-Б
-LXL, LXR = -IW / 2 + g['LID_GAP'], BX1 - g['LID_GAP']   # крышка
+LXL, LXR = g['IN_XL'] + g['LID_GAP'], BX1 - g['LID_GAP']   # крышка
+IXL = g['IN_XL']                             # левая внутренняя стенка (ниша усилителя)
 GR = P['_grille']
 gxmax = max(abs(p[0]) for p in GR); gzmin = min(p[1] for p in GR); gzmax = max(p[1] for p in GR)
 GD = g['GRILLE_D']
@@ -293,12 +296,14 @@ XZ0, XZ1 = g['X_Z0'], g['X_Z1']
 USBY = g['USB_Y']
 LG = g['LID_GAP']
 FIT, FL = g['FIT'], g['FIT_LOOSE']
-AZ0 = g['A_Z0']
-A_HZ = AZ0 + g['A_HOLE_Z']
+AX0, AX1, AY0, AY1 = g['A_X0'], g['A_X1'], g['A_Y0'], g['A_Y1']   # плата усилителя (плоскость YZ)
+AZ0, AZ1, A_HZ = g['A_Z0'], g['A_Z0'] + g['A_L'], g['A_HZ']
+AT0, AT1 = AX1 - g['A_H'], AX1 + g['A_BOT']                       # вся толщина с разъемами
+SCX, SCZ = g['S_CL_X'], (g['S_Z0'] + g['S_CL_DZ'], g['S_Z1'] - g['S_CL_DZ'])
 KZ = g['KEY_Z']
 VENTB = None
 VENT = [XZ0 + 4 + i * (g['X_L'] - 8) / max(g['VENT_N'] - 1, 1) for i in range(int(g['VENT_N']))]
-VENTB = [v + g['BAY_VENT_DZ'] for v in VENT]
+VENTB = [v + g['VENT_DZ'] for v in VENT]
 FPC = (g['ANT_FPC_Y0'], g['ANT_FPC_Y0'] + g['ANT_FPC_W'], g['ANT_FPC_Z0'], g['ANT_FPC_Z0'] + g['ANT_FPC_L'])
 NSH = 3
 
@@ -317,7 +322,7 @@ def sheet1(sh):
     sh.frame('Корпус', 'DCE-001', 1, NSH)
     OY = 205
     # --- главный вид (спереди)
-    m = View(sh, 'front', 75, OY)
+    m = View(sh, 'front', 88, OY)
     m.draw()
     m.axis_v(0, -6, IH + WALL + 4)
     m.center(CAMX, CAMZ, g['LENS_CONE'] / 2)
@@ -345,9 +350,10 @@ def sheet1(sh):
     m.leader(XR - 1.8, IH + WALL - 1.8, 6, 5, 'R%s' % fmt(g['R_OUT']), dot=True)
     cut_line(sh, m, 0, 'А')
     cut_line(sh, m, XB, 'Б')
+    cut_line(sh, m, P['_XV'], 'В')
 
     # --- вид снизу (над главным, в проекционной связи)
-    b = View(sh, 'bottom', 75, 26.6)
+    b = View(sh, 'bottom', 88, 26.6)
     b.draw()
     b.axis_v(0, -OD + FT - 3, FT + 3)
     b.vdim(FT, -(ID + LT), XL, XL, XL - 8)
@@ -360,32 +366,33 @@ def sheet1(sh):
     sh.text(b.ox + XR + 24, 37, '(окно USB-C)', 3, anchor='l')
 
     # --- вид сзади (без крышки); x вида = -x модели
-    k = View(sh, 'back', 205, OY)
+    k = View(sh, 'back', 212, OY)
     k.draw()
     k.axis_v(0, -6, IH + WALL + 4)
     for bz in (BZ0, BZ1):
         for bx in (BXL, BXR):
             k.center(-bx, bz, g['BOSS_R'], 1)
-    k.hdim(-IW / 2, IW / 2, IH, IH, IH + WALL + 7)
+    k.hdim(-IW / 2, -IXL, IH, IH, IH + WALL + 7)
     k.hdim(-BX1, -BX0, IH, IH, IH + WALL + 7)
     k.hdim(-BXR, -BXL, BZ1, BZ1, IH + WALL + 14)
     k.vdim(0, IH, -BX1, -BX1, -XR - 7)
     k.vdim(BZ0, BZ1, -BXR, -BXR, -XR - 14)
     sh.text(k.S(-(BX0 + BX1) / 2, 0)[0] + 1, k.S(0, IH / 2)[1], 'отсек антенны', 3, angle=-math.pi / 2)
+    sh.text(k.S(-(IXL + AX1) / 2, 0)[0] + 3, k.S(0, 95)[1], 'ниша усилителя', 3, angle=-math.pi / 2)
     hw = g['X_W'] / 2
     k.hdim(-hw - FIT, hw + FIT, XZ0 + 4, XZ0 + 4, -WALL - 7)
     k.hdim(-g['R_W'] / 2 - FIT, g['R_W'] / 2 + FIT, RZ0 + 3, RZ0 + 3, -WALL - 14)
     R = -XL
     for z0, z1 in ((0, XZ1 + FIT), (RZ0, RZ1), (SZ0 - FL, SZ1 + FL)):
-        k.vdim(z0, z1, IW / 2, IW / 2, R + 7)
-    k.vdim(0, RZ0, IW / 2, IW / 2, R + 14)
-    k.vdim(0, SZ0 - FL, IW / 2, IW / 2, R + 21)
+        k.vdim(z0, z1, 6 if z0 else hw, 6, R + 7)
+    k.vdim(0, RZ0, 11, 11, R + 14)
+    k.vdim(0, SZ0 - FL, 6, 6, R + 21)
     k.hdim(-g['S_W'] / 2 - FL, g['S_W'] / 2 + FL, SZ1 - 12, SZ1 - 12, SZ1 - 4)
     ga, gb = g['S_CONE_A'] + 1.6, g['S_CONE_B'] + 1.6
     sh.text(k.S(0, 0)[0], k.S(0, IH + WALL)[1] - 22, 'Вид сзади (без крышки)', 3.5)
 
     # --- разрез А-А
-    a_ = View(sh, 'secA', 300, OY)
+    a_ = View(sh, 'secA', 312, OY)
     a_.draw()
     a_.hdim(-FT, ID + LT, IH + WALL, IH + WALL, IH + WALL + 15)
     a_.hdim(-FT, 0, IH, IH, IH + WALL + 7)
@@ -415,14 +422,15 @@ def sheet1(sh):
         '3. Окно радара: стенка %s мм ≈ λ/2 в PLA (εr≈2,7), антенна в %s мм от стенки (λ/2 в воздухе, 24 ГГц). '
         'Без металлизированных пластиков и красок.' % (fmt(FT + RPAD), fmt(g['R_AIR'])),
         '4. Стойки крышки: 4 шт. Ø%s в наружных углах, отверстия Ø%s глубиной 12 под саморез M3. '
-        'Стенки и перегородка отсека антенны %s.' % (fmt(2 * g['BOSS_R']), fmt(g['PILOT_D']), fmt(WALL)),
+        'Стойки динамика: 2 шт. Ø%s, отверстия Ø%s под винт M3×6. Стенки и перегородка %s.' % (
+            fmt(2 * g['BOSS_R']), fmt(g['PILOT_D']), fmt(2 * g['S_CL_R']), fmt(g['PILOT_D']), fmt(WALL)),
         '5. Уплотнитель динамика: овал %s×%s, стенка 1,6, высота %s. Решетка: %d отв. Ø%s, шаг %s.' % (
             fmt(2 * ga), fmt(2 * gb), fmt(g['S_GAP']), len(GR), fmt(GD), fmt(g['GRILLE_P'])),
         '6. Неуказанные радиусы: наружные R%s, внутренние R%s, лицевая кромка R%s.' % (
             fmt(g['R_OUT']), fmt(g['R_OUT'] - WALL), fmt(g['R_FRONT'])),
         '7. * Размеры уточнить по фактическим компонентам (камера, микрофон, штекер USB-C): '
         'параметры с пометкой (!) в DoorCamEnclosure.FCMacro.',
-        '8. Габарит %s × %s × %s мм, объем %s см³. Отсек антенны, вид слева, пазы вентиляции - лист 2.' % (
+        '8. Габарит %s × %s × %s мм, объем %s см³. Боковые виды, крепление усилителя и динамика - лист 2.' % (
             fmt(OW), fmt(OD), fmt(OH), fmt(P['_vol'][0] / 1000)),
     ]
     for r in reqs:
@@ -430,37 +438,28 @@ def sheet1(sh):
 
 
 def sheet_bay(sh):
-    sh.frame('Корпус. Отсек антенны', 'DCE-001', 2, NSH)
+    sh.frame('Корпус. Разрезы', 'DCE-001', 2, NSH)
     OY = 205
     vtxt = '%d паза %s, шаг %s' % (len(VENT), fmt(g['VENT_W']), fmt(VENT[1] - VENT[0]))
-    # --- вид слева: вентиляция у радиатора XIAO
-    l = View(sh, 'left', 85, OY)
-    l.draw()
-    l.hdim(FT, -(ID + LT), -WALL, -WALL, -WALL - 15)
-    l.hdim(FT, -g['SHIELD_Y'], VENT[0], VENT[0], -WALL - 7)
-    l.hdim(-g['SHIELD_Y'], -(ID - 3), VENT[0], VENT[0], -WALL - 7)
-    l.vdim(-WALL, VENT[0], FT, FT, FT + 7, text=fmt(VENT[0] + WALL))
-    l.vdim(-WALL, IH + WALL, FT, FT, FT + 14)
-    l.leader(-g['SHIELD_Y'] - 1, VENT[-1] + g['VENT_W'] / 2, 22, 12, vtxt + '\n(и в перегородке)')
-    sh.text(l.S(-OD / 2 + FT, 0)[0], l.S(0, IH + WALL)[1] - 8, 'Вид слева', 3.5)
-
     # --- вид справа: наружная стенка отсека антенны (антенна изнутри - штрихпунктир)
-    r = View(sh, 'right', 175, OY)
+    r = View(sh, 'right', 44, OY)
     r.draw()
     r.phantom_rect(FPC[0], FPC[1], FPC[2], FPC[3])
-    r.hdim(-FT, ID + LT, -WALL, -WALL, -WALL - 15)
-    r.hdim(-FT, FPC[0], FPC[2], FPC[2], -WALL - 7)
+    r.hdim(-FT, ID + LT, -WALL, -WALL, -WALL - 22)
+    r.hdim(-FT, g['SHIELD_Y'], VENTB[0], VENTB[0], -WALL - 8)
+    r.hdim(g['SHIELD_Y'], ID - 3, VENTB[0], VENTB[0], -WALL - 8)
+    r.hdim(-FT, FPC[0], FPC[2], FPC[2], -WALL - 15)
     r.hdim(FPC[0], FPC[1], FPC[3], FPC[3], FPC[3] + 7)
     r.vdim(-WALL, VENTB[0], -FT, -FT, -FT - 7, text=fmt(VENTB[0] + WALL))
     r.vdim(-WALL, FPC[2], -FT, FPC[0], -FT - 14, text=fmt(FPC[2] + WALL))
     r.vdim(FPC[2], FPC[3], FPC[0], FPC[0], FPC[0] - 5)
-    r.leader(ID - 3, VENTB[1], 14, -10, vtxt)
-    r.balloon(FPC[1] - 3, FPC[3] - 8, 22, 14, 11)
-    r.leader(FPC[1], (FPC[2] + FPC[3]) / 2, 14, -4, 'антенна изнутри,\nна клей')
+    r.leader(ID - 3, VENTB[1], 8, -5, vtxt.replace(', ', ',\n') + '\n(и слева)')
+    r.balloon(FPC[1] - 3, FPC[3] - 8, 20, 14, 11)
+    r.leader(FPC[1], (FPC[2] + FPC[3]) / 2, 13, -4, 'антенна\nизнутри')
     sh.text(r.S(OD / 2 - FT, 0)[0], r.S(0, IH + WALL)[1] - 8, 'Вид справа', 3.5)
 
     # --- разрез Б-Б: перегородка со стороны отсека антенны
-    b = View(sh, 'secB', 285, OY)
+    b = View(sh, 'secB', 134, OY)
     b.draw()
     cy0, cy1 = g['CBL_Y'] - g['CBL_W'] / 2, g['CBL_Y'] + g['CBL_W'] / 2
     cz0, cz1 = g['CBL_Z'], g['CBL_Z'] + g['CBL_H']
@@ -469,32 +468,66 @@ def sheet_bay(sh):
     b.hdim(-FT, cy0, cz1, cz1, cz1 + 9, text=fmt(cy0 + FT))
     b.hdim(cy0, cy1, cz1, cz1, cz1 + 9)
     b.vdim(-WALL, cz0, -FT, cy0, -FT - 7, text=fmt(cz0 + WALL))
-    b.vdim(cz0, cz1, cy1, cy1, ID + LT + 7)
-    b.vdim(0, IH, ID, ID, ID + LT + 14)
-    b.leader(cy1, cz1, 26, 16, 'окно кабеля U.FL\n%s×%s в перегородке' % (fmt(g['CBL_W']), fmt(g['CBL_H'])))
-    b.leader(ID - 3, VENT[0], 16, -22, vtxt + '\nв перегородке')
+    b.vdim(-WALL, VENT[0], -FT, g['SHIELD_Y'], -FT - 14, text=fmt(VENT[0] + WALL))
+    b.leader(g['CBL_Y'], cz1 - 1, 1, 30, 'окно кабеля\nU.FL %s×%s' % (fmt(g['CBL_W']), fmt(g['CBL_H'])))
+    b.leader(ID - 6, VENT[0], 4, -20, vtxt + '\nв перегородке')
     sh.text(b.S(ID / 2, 0)[0], b.S(0, IH + WALL)[1] - 15, 'Б–Б', 5)
 
+    # --- разрез В-В: левая стенка, паз усилителя (плата и разъемы - штрихпунктир)
+    v = View(sh, 'secV', 218, OY)
+    v.draw()
+    yc = g['A_YC']
+    v.phantom_rect(AY0, AY1, AZ0, AZ1)
+    v.phantom_rect(yc - g['A_BOT_W'] / 2, yc + g['A_BOT_W'] / 2, AZ0 - g['A_BOT_OUT'], AZ0 + g['A_BOT_IN'])
+    for sy in (-1, 1):
+        v.center(yc + sy * g['A_HOLE_X'], A_HZ, 2.4, 1)
+    v.hdim(yc - g['A_HOLE_X'], yc + g['A_HOLE_X'], A_HZ, A_HZ, AZ1 + 7)
+    v.hdim(-FT, AY0, AZ1, AZ1, AZ1 + 14, text=fmt(AY0 + FT))
+    v.hdim(AY0, AY1, AZ1, AZ1, AZ1 + 14)
+    v.vdim(-WALL, AZ0, -FT, AY0, -FT - 7, text=fmt(AZ0 + WALL))
+    v.vdim(-WALL, A_HZ, -FT, 0, -FT - 14, text=fmt(A_HZ + WALL))
+    v.vdim(AZ0, AZ1, AY1, AY1, ID + LT + 7)
+    v.hdim(-FT, ID + LT, IH + WALL, IH + WALL, IH + WALL + 7)
+    v.balloon(yc + 4, AZ1 - 8, 26, 16, 6)
+    v.leader(yc + g['A_BOT_W'] / 2, AZ0 - 3, 14, -14, 'белый\nразъем*')
+    sh.text(v.S(ID / 2, 0)[0], v.S(0, IH + WALL)[1] - 15, 'В–В', 5)
+
+    # --- сечения сверху: Г-Г (паз усилителя), Д-Д (крепление динамика)
+    c1 = View(sh, 'cutG', 346, 118)
+    c1.draw(hatch_keys=('hatch', 'hatch2'))
+    c1.phantom_rect(AT0, AX0, AY0 + 3.5, AY1 - 3.5)
+    c1.phantom_rect(AX1, AT1, yc - g['A_BOT_W'] / 2, yc + g['A_BOT_W'] / 2)
+    c1.hdim(AT0, AT1, yc, yc, ID + LT + 7, star=True)
+    c1.hdim(IXL, IW / 2, ID, ID, ID + LT + 14)
+    c1.hdim(BX0, BX1, ID, ID, ID + LT + 14)
+    c1.hdim(IXL, AX0, AY0, AY0, -FT - 6)
+    c1.hdim(XL, XR, 0, 0, -FT - 13)
+    c1.leader(AX0 + 1.0, yc + g['A_HOLE_X'], 17, -9, 'защелка\nв отв. Ø4,8')
+    sh.text(c1.S(0, 0)[0], c1.S(0, ID + LT)[1] - 19, 'Г–Г (на высоте %s)' % fmt(P['_ZG'] + WALL), 4)
+    c2 = View(sh, 'cutD', 346, 205)
+    c2.draw(hatch_keys=('hatch', 'hatch2'))
+    c2.hdim(-g['S_W'] / 2 - FL, g['S_W'] / 2 + FL, 7, 7, ID + LT + 7)
+    c2.hdim(SCX, 0, 7, 7, -FT - 6)
+    c2.axis_v(SCX, -1, 13)
+    c2.leader(SCX, 6, 9, 22, 'M3×6 + шайба\n(поз. 13)')
+    c2.leader(g['S_W'] / 2 - 0.3, 8.2, 5, 14, 'зацеп')
+    sh.text(c2.S(0, 0)[0], c2.S(0, ID + LT)[1] - 12, 'Д–Д (на высоте %s)' % fmt(P['_ZD'] + WALL), 4)
+
     # --- примечания
-    x, y = 26, 229
-    sh.text(x, y, 'Отсек антенны Wi-Fi', 3.5, anchor='l')
-    y += 5.5
+    x, y = 26, 237
     flat = BZ1 - BZ0 - 2 * g['BOSS_R']
     notes = [
-        '1. Отсек %s × %s × %s справа от основного (сторона двери), за перегородкой %s; снаружи корпус гладкий, '
-        'отсек ничем не выделяется. Внутри отсека - только антенна и ее кабель: без проводов, металла и экранов.' % (
-            fmt(g['BAY_W']), fmt(ID), fmt(IH), fmt(g['PART_T'])),
-        '2. Антенна 11 (FPC %s×%s) - на внутреннюю сторону наружной стенки, длинной стороной вертикально '
-        '(вертикальная поляризация), по центру глубины. Плоская зона стенки %s × %s мм между стойками: '
-        'подходит плоская антенна до ~%s × %s (опция 12).' % (
+        '1. Усилитель 6 - в пазу на левой стенке, компонентами к стенке, разъемом I2S вниз. Вставлять сзади до щелчка: '
+        'выступ язычка входит в отверстие Ø4,8. Снимать, потянув на себя. * Толщина %s с белым разъемом снизу платы.' % fmt(g['A_H'] + g['A_BOT']),
+        '2. Динамик 5: правый край фланца под зацепы, левый прижать двумя винтами M3×6 с шайбой Ø7–9 (поз. 13).',
+        '3. XIAO и радар держат боковые защелки за край платы.',
+        '4. Антенна 11 (FPC %s×%s) - на внутренней стороне правой стенки, вертикально. Плоская зона %s×%s: '
+        'подойдет плоская антенна до ~%s×%s (поз. 12). В отсеке - только антенна и кабель.' % (
             fmt(g['ANT_FPC_L']), fmt(g['ANT_FPC_W']), fmt(ID), fmt(flat), fmt((flat - 5) // 5 * 5), fmt((ID - 4) // 5 * 5)),
-        '3. Кабель U.FL: от разъема XIAO через вырез в верхнем упоре платы, над упором вправо и через окно '
-        '%s×%s в перегородке. Длина кабеля FPC (65–80 мм) - с запасом.' % (fmt(g['CBL_W']), fmt(g['CBL_H'])),
-        '4. Пазы радиатора XIAO сквозные через перегородку; в наружной стенке отсека они выше на %s мм '
-        '(внизу угловая стойка).' % fmt(g['BAY_VENT_DZ']),
+        '5. Кабель U.FL: вырез в верхнем упоре XIAO, над упором вправо, окно в перегородке.',
     ]
     for t in notes:
-        y = sh.wrap(x, y, t, 198, 2.7) + 0.6
+        y = sh.wrap(x, y, t, 198, 2.7) + 0.5
 
 
 def sheet2(sh):
@@ -502,7 +535,7 @@ def sheet2(sh):
     lw_ = P['_lid'][0]
     OY = 180
     # --- крышка, внутренняя сторона
-    li = View(sh, 'lid_in', 85, OY)
+    li = View(sh, 'lid_in', 78, OY)
     li.draw()
     li.axis_v(0, LG - 4, IH - LG + 4)
     for bz in (BZ0, BZ1):
@@ -513,35 +546,22 @@ def sheet2(sh):
     li.hdim(BXL, BXR, BZ1, BZ1, IH - LG + 7)
     li.vdim(LG, IH - LG, L, L, L - 7)
     li.vdim(BZ0, BZ1, BXL, BXL, L - 14)
-    li.hdim(-g['A_HOLE_X'], g['A_HOLE_X'], A_HZ, A_HZ, A_HZ - 8)
-    xz = (XZ0 + XZ1) / 2
-    cols = [(xz, -3), (SZ0 + 7, -9.5), (A_HZ, -g['A_HOLE_X']), (SZ1 - 7, -9.5)]
-    for i, (zz, xx) in enumerate(cols):
-        li.vdim(LG, zz, L, xx, L - 21 - 7 * i, text=fmt(zz - LG))
     li.leader(BXR + g['SCREW_D'] / 2 * 0.7, BZ1 + g['SCREW_D'] / 2 * 0.7, 8, 6,
               '4 отв. Ø%s\nзенк. Ø%s×90°' % (fmt(g['SCREW_D']), fmt(g['CSK_D'])))
-    tx = LXR + 3   # текст выносок - справа от крышки
-    li.leader(g['A_HOLE_X'] + 2.3, A_HZ, tx - g['A_HOLE_X'] - 2.3, 6, '2 штыря Ø%s×%s\nстойки Ø7×%s' % (
-        fmt(g['A_PEG_D']), fmt(2.6), fmt(g['A_STAND'])))
-    li.leader(3, xz, tx - 3, 6, 'прижим 6×6')
-    li.leader(13.5, SZ0 + 7, tx - 13.5, 3, 'прижимы 4×6\n(4 шт.)')
-    li.leader(6, KZ[0] + 6, tx - 6, 3, 'карман паза\nгл. 3')
+    li.leader(6, KZ[0] + 6, LXR + 3 - 6, 3, '2 кармана 12×19\nпод головки винтов')
     sh.text(li.S(0, 0)[0], li.S(0, IH)[1] - 20, 'Внутренняя сторона', 3.5)
 
     # --- крышка, вид сбоку
-    ls = View(sh, 'lid_side', 200, OY)
+    ls = View(sh, 'lid_side', 196, OY)
     ls.draw()
     yb = -(ID + LT)
     ls.hdim(yb, -ID, IH - LG, IH - LG, IH - LG + 6)
-    ls.hdim(-ID, -(g['S_BACK'] + 0.3), LG, LG, LG - 8)
-    ls.hdim(yb, -(g['S_BACK'] + 0.3), LG, LG, LG - 15)
-    ls.hdim(-ID, -(g['HEAT_Y'] + 0.5), xz + 3, xz + 3, xz + 8)
-    ls.hdim(-ID, -(ID - 4.3), KZ[1] + 13, KZ[1] + 13, KZ[1] + 18)
-    ls.hdim(-ID, -(g['A_PCB_Y0'] - 1.0), A_HZ, A_HZ, A_HZ + 8, text='%s+%s' % (fmt(g['A_STAND']), fmt(2.6)))
-    sh.text(ls.S(-(ID + LT) / 2 - 8, 0)[0], ls.S(0, IH)[1] - 20, 'Вид слева', 3.5)
+    ls.hdim(-ID, -(ID - 4.3), KZ[1] - 6, KZ[1] - 6, KZ[1] - 12)
+    ls.hdim(yb, -(ID - 4.3), LG, LG, LG - 8)
+    sh.text(ls.S(-(ID + LT) + 4, 0)[0], ls.S(0, IH)[1] - 20, 'Вид слева', 3.5)
 
     # --- крышка, сторона к стене
-    lo = View(sh, 'lid_out', 246, OY)
+    lo = View(sh, 'lid_out', 224, OY)
     lo.draw()
     lo.axis_v(0, LG - 4, IH - LG + 4)
     for kz in KZ:
@@ -550,7 +570,7 @@ def sheet2(sh):
     lo.vdim(LG, KZ[0], -LXL, 0, -LXL + 14)
     lo.vdim(KZ[1], KZ[1] + 9, -g['KEY_SLOT'] / 2, -g['KEY_SLOT'] / 2, -LXR - 7)
     lo.hdim(-LXR, 0, KZ[0], KZ[0], LG - 8)
-    lo.leader(g['KEY_SLOT'] / 2, KZ[1] + 9, 16, 12,
+    lo.leader(g['KEY_SLOT'] / 2, KZ[1] + 9, -LXL + 1, 12,
               '2 паза: Ø%s + %s×9\nвинт: головка ≤8,\nшейка ≤4' % (fmt(g['KEY_HEAD']), fmt(g['KEY_SLOT'])))
     sh.text(lo.S(0, 0)[0], lo.S(0, IH)[1] - 20, 'Сторона к стене', 3.5)
 
@@ -563,14 +583,12 @@ def sheet2(sh):
            (3, (cc['XIAO_ESP32S3_Sense'][0] + 6, cc['XIAO_ESP32S3_Sense'][1]), (26, -2)),
            (4, (RY0 + 0.6, (RZ0 + RZ1) / 2), (36, 2)),
            (5, (g['S_GAP'] + 9, SZC + 20), (30, 4)),
-           (6, (g['A_PCB_Y0'] - 4, AZ0 + 3), (14, -6)),
+           (6, (AY1 - 2, AZ0 + 14), (22, -2)),
            (9, (USBY, -20), (-12, -2))]
     for n, (x, y), (dx, dy) in bal:
         s.balloon(x, y, dx, dy, n)
     s.hdim(0, RY0, RZ0 + 4, RZ0 + 4, RZ0 - 4, text=fmt(RY0))
     s.hdim(0, g['S_GAP'], SZ0 + 3, SZ0 + 3, SZ0 - 4)
-    s.hdim(g['S_BACK'], g['A_PCB_Y1'] - g['A_H'], g['A_ZC'], g['A_ZC'], AZ0 - 9,
-           text=fmt(g['A_PCB_Y1'] - g['A_H'] - g['S_BACK']))
     s.hdim(-FT, ID + LT, IH + WALL, IH + WALL, IH + WALL + 7)
     sh.text(s.S(ID / 2, 0)[0], s.S(0, IH + WALL)[1] - 15, 'Сборка, разрез по оси камеры', 3.5)
 
@@ -583,14 +601,15 @@ def sheet2(sh):
             ('3', 'XIAO ESP32S3 Sense + радиатор', '1', 'USB-C вниз'),
             ('4', 'Радар HLK-LD2410C', '1', 'антенной вперед'),
             ('5', 'Динамик 3070, 8 Ом 3 Вт', '1', 'разъемом вниз'),
-            ('6', 'Усилитель I2S NS4168', '1', 'на штыри крышки'),
+            ('6', 'ЦАП-усилитель I2S NS4168', '1', 'паз на левой стенке, лист 2'),
             ('7', 'Винт M3×8 потай, саморез', '4', ''),
             ('8', 'Винт в стену: гол. ≤8, шейка ≤4', '2', 'шаг %s' % fmt(KZ[1] - KZ[0])),
             ('9', 'Кабель USB-C', '1', 'штекер ≤%s×%s' % (fmt(g['USB_HOLE_W']), fmt(g['USB_HOLE_H']))),
-            ('10', 'Поролон 1–2 мм на радиатор', '1', ''),
+            ('10', 'Поролон 8×8×12 мм на радиатор', '1', 'поджимает XIAO'),
             ('11', 'Антенна Wi-Fi FPC %s×%s, U.FL' % (fmt(g['ANT_FPC_L']), fmt(g['ANT_FPC_W'])), '1',
-             'из комплекта XIAO, лист 2'),
-            ('12', 'Антенна 2,4 ГГц плоская, U.FL', '1', 'опция, вместо 11')]
+             'комплект XIAO, лист 2'),
+            ('12', 'Антенна 2,4 ГГц плоская, U.FL', '1', 'опция, вместо 11'),
+            ('13', 'Винт M3×6 полукруглый + шайба Ø7–9', '2', 'прижим динамика')]
     rh = 6.0
     sh.lw(0.5)
     sh.c.rectangle(x0, y0, sum(cw), rh * len(rows)); sh.c.stroke()
@@ -610,14 +629,14 @@ def sheet2(sh):
             xx += w_
     x, y = 152, 207
     sh.text(x, y, 'Порядок сборки', 3.5, anchor='l'); y += 5.5
-    for t in ['1. Динамик 5 разъемом вниз к уплотнителю.',
+    for t in ['1. Динамик 5 разъемом вниз: правый край под зацепы, левый - 2 винта с шайбами 13.',
               '2. Радар 4 антенной вперед, штырями вверх, защелкнуть.',
-              '3. Кабель антенны на U.FL XIAO 3. XIAO объективом в отверстие, USB-C вниз, до упора; '
+              '3. Кабель антенны на U.FL XIAO 3. XIAO объективом в отверстие, USB-C вниз, до щелчка; '
               'кабель - через вырез в упоре.',
-              '4. Кабель через окно в перегородке; антенну 11 (12) наклеить в отсеке на наружную стенку '
-              '(лист 2), длинной стороной вертикально.',
-              '5. Усилитель 6 на штыри крышки 2, подключить провода.',
-              '6. Поролон 10 на радиатор, крышка на 4 винта 7.',
+              '4. Кабель через окно в перегородке; антенну 11 (12) наклеить в отсеке на правую стенку '
+              '(лист 2), вертикально.',
+              '5. Подключить провода к усилителю 6 и вставить его в паз на левой стенке до щелчка.',
+              '6. Поролон 10 на радиатор, крышка 2 на 4 винта 7. На крышке ничего не закреплено.',
               '7. Два винта 8 в стену с шагом %s, модуль пазами на головки и вниз.' % fmt(KZ[1] - KZ[0]),
               '8. На месте проверить RSSI в панели (/status): хуже −70 дБм - проверить кабель U.FL '
               'и положение антенны.']:

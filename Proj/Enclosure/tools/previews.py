@@ -59,6 +59,23 @@ class Note:
         return [self.p]
 
 
+def clip_tris(V, ax, val, keep):
+    """Обрезка треугольников V (n, 3, 3) плоскостью: ax-координата <= val ('lt') или >= val ('gt')."""
+    d = (val - V[:, :, ax]) * (1 if keep == 'lt' else -1)      # >= 0 - остается
+    full = V[(d >= 0).all(1)]
+    out = []
+    for t, e in zip(V[(d > 0).any(1) & (d < 0).any(1)], d[(d > 0).any(1) & (d < 0).any(1)]):
+        poly = []
+        for i in range(3):
+            j = (i + 1) % 3
+            if e[i] >= 0:
+                poly.append(t[i])
+            if e[i] * e[j] < 0:
+                poly.append(t[i] + (t[j] - t[i]) * e[i] / (e[i] - e[j]))
+        out += [(poly[0], poly[k], poly[k + 1]) for k in range(1, len(poly) - 1)]
+    return np.concatenate([full, np.array(out)]) if out else full
+
+
 def render(names, yaw, pitch, clip=None, size=(560, 820), title='', anno=(), margin=60):
     W, H = size[0] * SS, size[1] * SS
     R = rot(yaw, pitch)
@@ -67,9 +84,7 @@ def render(names, yaw, pitch, clip=None, size=(560, 820), title='', anno=(), mar
         Pm = np.array(M[n]['p']); T = np.array(M[n]['t'])
         V = Pm[T]
         if clip is not None:
-            ax, val, keep = clip
-            c = V[:, :, ax]
-            V = V[(c.max(1) <= val) if keep == 'lt' else (c.min(1) >= val)]
+            V = clip_tris(V, *clip)
         tris.append(V); cols += [COL.get(n, (128, 128, 128))] * len(V)
     V = np.concatenate(tris); cols = np.array(cols, float)
     Q = V @ R.T
@@ -188,9 +203,11 @@ SZC, SZ0, SZ1 = g['S_ZC'], g['S_Z0'], g['S_Z1']
 RZ0, RZ1, RY0 = g['R_Z0'], g['R_Z1'], g['R_Y0']
 (BXL, BXR), BZ0, BZ1 = g['BOSS_XS'], g['BOSS_ZS'][0], g['BOSS_ZS'][1]
 USBY, UW, UH = g['USB_Y'], g['USB_HOLE_W'], g['USB_HOLE_H']
-LXL, LXR = -IW / 2 + LG, BX1 - LG
+IXL = g['IN_XL']                             # левая внутренняя стенка (ниша усилителя)
+LXL, LXR = IXL + LG, BX1 - LG
 KZ = g['KEY_Z']
-AHZ = g['A_Z0'] + g['A_HOLE_Z']
+AHZ = g['A_HZ']
+AT0, AT1 = g['A_X1'] - g['A_H'], g['A_X1'] + g['A_BOT']   # усилитель: вся толщина с разъемами
 XZ0, XZ1 = g['X_Z0'], g['X_Z1']
 X_, Y_, Z_ = (1, 0, 0), (0, 1, 0), (0, 0, 1)
 
@@ -236,26 +253,25 @@ def front_iso():
 def back_comps():
     xc, rc, sc_, ac = (cen(n) for n in ('XIAO_ESP32S3_Sense', 'HLK_LD2410C', 'Speaker_3070', 'NS4168_amp'))
     return render(['Shell'] + comp, 180 + 35, 20, size=(640, 820), margin=70, title='Сзади, без крышки', anno=[
-        Dim((-IW / 2, ID, IH), (IW / 2, ID, IH), X_, (0, 0, 10)),
+        Dim((IXL, ID, IH), (IW / 2, ID, IH), X_, (0, 0, 10)),
         Dim((BX0, ID, IH), (BX1, ID, IH), X_, (0, 0, 22)),
-        Dim((-IW / 2, ID, 0), (-IW / 2, ID, IH), Z_, (-10, 0, 0)),
+        Dim((IXL, ID, 0), (IXL, ID, IH), Z_, (-10, 0, 0)),
         Dim((X1, YF, ZT), (X1, YB, ZT), Y_, (0, 0, 10)),
         Note((xc[0], bb('XIAO_ESP32S3_Sense')[1][1], xc[2]), -90, 50, 'XIAO ESP32S3\nSense'),
         Note((rc[0], bb('HLK_LD2410C')[1][1], rc[2]), -100, 30, 'HLK-LD2410C'),
         Note((sc_[0], bb('Speaker_3070')[1][1], SZ1 - 6), -100, -30, 'динамик 3070'),
-        Note((ac[0], bb('NS4168_amp')[1][1], ac[2]), -110, 10, 'NS4168\n(на крышке)'),
+        Note((g['A_X1'], bb('NS4168_amp')[1][1], g['A_Z0'] + 30), 40, -60, 'ЦАП-усилитель\nна левой стенке'),
     ])
 
 
 def lid_inner():
-    ac = cen('NS4168_amp')
-    return render(['Lid', 'NS4168_amp'], -30, 20, title='Крышка изнутри + усилитель', anno=[
+    return render(['Lid'], -30, 20, title='Крышка изнутри: деталей на ней нет', anno=[
         Dim((LXL, ID, LG), (LXR, ID, LG), X_, (0, 0, -10)),
         Dim((LXL, ID, LG), (LXL, ID, IH - LG), Z_, (-10, 0, 0)),
         Dim((BXL, ID, BZ1), (BXR, ID, BZ1), X_, (0, 0, 12)),
         Dim((LXR, ID, BZ0), (LXR, ID, BZ1), Z_, (10, 0, 0)),
-        Note((ac[0], bb('NS4168_amp')[0][1], ac[2]), 40, -40, 'NS4168\nна штыри Ø%s' % fmt(g['A_PEG_D'])),
-        Note((BXR, ID, BZ0), 40, 30, '4×Ø%s, зенк. Ø%s' % (fmt(g['SCREW_D']), fmt(g['CSK_D']))),
+        Note((0, ID - 4.3, KZ[0] + 4), 15, 70, 'карманы под\nголовки винтов'),
+        Note((BXR, ID, BZ0), 40, 30, '4×Ø%s\nзенк. Ø%s' % (fmt(g['SCREW_D']), fmt(g['CSK_D']))),
     ])
 
 
@@ -286,20 +302,20 @@ def section():
         Note((0, xc[1], xc[2]), 140, 20, 'XIAO ESP32S3 Sense'),
         Note((0, RY0 + 0.6, rc[2]), 150, -10, 'HLK-LD2410C'),
         Note((0, sc_[1], sc_[2] + 15), 150, -20, 'динамик 3070'),
-        Note((0, ac[1], ac[2]), 70, 50, 'NS4168'),
+        Note((0, g['A_Y1'] - 2, g['A_Z0'] + 25), 60, -60, 'ЦАП-усилитель\n(на левой стенке)'),
         Note((0, USBY, ZB - 8), 80, 20, 'USB-C'),
     ])
 
 
 def lower_back(with_comps):
-    names = ['Shell'] + ([c for c in comp if c != 'WiFi_FPC'] if with_comps else [])
-    an = [Dim((-IW / 2, ID, 0), (IW / 2, ID, 0), X_, (0, 0, -6)),
+    names = ['Shell'] + ([c for c in comp if c not in ('WiFi_FPC', 'NS4168_amp', 'Speaker_3070')] if with_comps else [])
+    an = [Dim((IXL, ID, 0), (IW / 2, ID, 0), X_, (0, 0, -6)),
           Dim((BX0, ID, 0), (BX1, ID, 0), X_, (0, 0, -6))]
     if with_comps:
         xc, rc = cen('XIAO_ESP32S3_Sense'), cen('HLK_LD2410C')
         an += [Dim((BXL, ID, BZ0), (BXR, ID, BZ0), X_, (0, 0, -12)),
                Note((xc[0] + 3, bb('XIAO_ESP32S3_Sense')[1][1], xc[2]), 70, 40, 'XIAO + радиатор'),
-               Note((rc[0] - 5, bb('HLK_LD2410C')[1][1], rc[2]), -70, -40, 'HLK-LD2410C')]
+               Note((rc[0] - 6, g['R_Y1'] + 1.8, RZ0 + 4), -90, -50, 'HLK-LD2410C')]
         title = 'Низ корпуса сзади, с компонентами'
     else:
         hw = g['X_W'] / 2 + g['FIT']; rw = g['R_W'] / 2 + g['FIT']
@@ -307,18 +323,18 @@ def lower_back(with_comps):
                Dim((-rw, 0, RZ1), (rw, 0, RZ1), X_, (0, 0, 5)),
                Dim((-UW / 2, USBY + UH / 2, 0), (UW / 2, USBY + UH / 2, 0), X_, (0, 3, 0), star=True),
                Dim((BXL, ID, BZ0), (BXR, ID, BZ0), X_, (0, 0, -12)),
-               Note((-hw, 2, XZ0 + 8), -60, -20, 'направляющие XIAO'),
-               Note((rw, 2, RZ0 + 6), 60, -60, 'защелки радара'),
-               Note((BX0, CBL[0], CBL[1]), 60, 40, 'окно кабеля\nантенны'),
+               Note((-hw - 1.2, 6, (XZ0 + XZ1) / 2), -80, 60, 'защелки XIAO'),
+               Note((-rw - 1.2, 6, RZ0 + 8), -70, -60, 'защелки радара'),
+               Note((IW / 2, CBL[0], CBL[1]), 70, -50, 'окно кабеля\nантенны'),
                Note((g['UFL_SIDE'] * (g['X_W'] / 2 - 0.3 - g['UFL_W'] / 2), (g['PCB_Y1'] + g['SHIELD_Y']) / 2,
-                     XZ1 + g['FIT'] + 2.6), -80, -50, 'вырез под U.FL')]
+                     XZ1 + g['FIT'] + 2.6), -110, -10, 'вырез под U.FL')]
         title = 'Низ корпуса сзади, без компонентов'
-    return render(names, 180 + 25, 15, clip=(2, 52.0, 'lt'), size=(760, 900), title=title, anno=an)
+    return render(names, 180 - 25, 30, clip=(2, 42.9, 'lt'), size=(760, 900), title=title, anno=an)
 
 
 def bay():
     vy = (g['SHIELD_Y'] + ID - 3) / 2
-    vz = g['X_Z0'] + 4 + (g['X_L'] - 8) / 2 + g['BAY_VENT_DZ']
+    vz = g['X_Z0'] + 4 + (g['X_L'] - 8) / 2 + g['VENT_DZ']
     return render(['Shell', 'WiFi_FPC'], 90, 0, clip=(0, P['_XB'], 'gt'), size=(600, 1500),
                   title='Отсек антенны: стенка изнутри (лицо справа)', anno=[
         Dim((BX1, YF, ZB), (BX1, YB, ZB), Y_, (0, 0, -10)),
@@ -333,6 +349,21 @@ def bay():
     ])
 
 
+def amp_wall():
+    yc, z0 = g['A_YC'], g['A_Z0']
+    return render(['Shell', 'NS4168_amp'], -90 - 28, 22, clip=(0, -12.8, 'lt'), size=(700, 1500),
+                  title='ЦАП-усилитель на левой стенке', anno=[
+        Dim((AT0, yc, z0), (AT1, yc, z0), X_, (0, 0, -16), star=True),
+        Dim((g['A_X1'], g['A_Y1'], z0), (g['A_X1'], g['A_Y1'], z0 + g['A_L']), Z_, (0, 12, 0)),
+        Dim((g['A_X1'], g['A_Y0'], z0 + g['A_L']), (g['A_X1'], g['A_Y1'], z0 + g['A_L']), Y_, (0, 0, 8)),
+        Dim((g['A_X1'], YF, ZB), (g['A_X1'], YF, z0), Z_, (0, -8, 0), text=fmt(z0 + WALL)),
+        Note((AT1, yc, z0 - 2), -60, 90, 'белый разъем\nснизу платы*'),
+        Note((g['A_X1'] + 0.5, yc + g['A_HOLE_X'], AHZ), 70, -70, 'защелка\nв отверстии'),
+        Note((g['A_X1'] + 2.7, g['A_Y0'] + 6, AHZ), -40, -90, 'паз для платы'),
+        Note((g['S_CL_X'], 6.8, g['S_Z1'] - g['S_CL_DZ']), 60, -50, 'винт M3 с шайбой:\nприжим динамика'),
+    ])
+
+
 def sheet(views, fn):
     Wt = sum(v.width for v in views); Ht = max(v.height for v in views)
     s = Image.new('RGB', (Wt, Ht + 26), 'white'); x = 0
@@ -344,6 +375,21 @@ def sheet(views, fn):
     s.save(os.path.join(ROOT, fn)); print(fn, s.size)
 
 
+VIEWS = {
+    'preview.png': ['front()', 'front_iso()', 'back_comps()', 'lid_inner()', 'lid_wall()'],
+    'preview_inside.png': ['section()', 'lower_back(True)', 'lower_back(False)', 'amp_wall()', 'bay()'],
+}
+
+
+def one(expr):
+    return eval(expr)
+
+
 if __name__ == '__main__':
-    sheet([front(), front_iso(), back_comps(), lid_inner(), lid_wall()], 'preview.png')
-    sheet([section(), lower_back(True), lower_back(False), bay()], 'preview_inside.png')
+    # виды независимы: считаем параллельно, оставляя системе хотя бы одно ядро
+    from multiprocessing import Pool
+    todo = [v for vs in VIEWS.values() for v in vs]
+    with Pool(max(1, min(6, (os.cpu_count() or 2) - 1))) as pool:
+        done = dict(zip(todo, pool.map(one, todo, chunksize=1)))
+    for fn, vs in VIEWS.items():
+        sheet([done[v] for v in vs], fn)
